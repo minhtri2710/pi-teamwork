@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -59,7 +60,7 @@ test("review and testCommand are refused without pi-guards, and its guards join 
   await assert.rejects(run({ review: true }), /pi-guards/);
   await assert.rejects(run({ testCommand: "npm test" }), /pi-guards/);
   const opened: string[] = [];
-  (globalThis as any)[key] = { version: 1, extensions: () => [], init: () => undefined, opened: (host: string) => opened.push(host), closed: () => {}, pending: async () => [] };
+  (globalThis as any)[key] = { version: 1, extensions: () => [], init: () => undefined, opened: (host: string) => opened.push(host), closed: () => {}, pending: () => [], subscribe: () => () => {}, decide: async () => "not_found", watch: () => () => {} };
   await assert.rejects(run({ review: true }), /continues in the background/);
   assert.deepEqual([...new Set(opened)], ["teamwork"]);
   delete (globalThis as any)[key];
@@ -134,7 +135,19 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
   }
 });
 
-test("roles may list the read-only grep and find tools, which search without a shell", async () => {
+test("a role defined in a fresh session is found by the next workflow", async () => {
+  const { default: teamwork } = await import("./index.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  await tools.teamwork_define_role.execute("id", { name: "implementer", instructions: "do", tools: ["read", "bash"] }, undefined, undefined, ctx);
+  await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "implementer", task: "t" }] }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+// rg and fd as Pi's tools find them: on PATH or in Pi's own bin, which only Pi's tools download.
+const searchBinaries = ["rg", "fd"].every((name) => [...(process.env.PATH ?? "").split(":"), `${process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME}/.pi/agent`}/bin`].some((dir) => dir && existsSync(`${dir}/${name}`)));
+test("roles may list the read-only grep and find tools, which search without a shell", { skip: searchBinaries ? false : "rg and fd are not installed" }, async () => {
   const { SearchTools } = await import("./search-tools.ts");
   const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
   const tool = (name: string) => SearchTools.tools!.find((item) => item.name === name)! as any;
@@ -143,4 +156,79 @@ test("roles may list the read-only grep and find tools, which search without a s
   assert.match(await text("grep", { pattern: "roles may list the read-only", glob: "*.test.ts" }), /durable-runtime\.test\.ts:\d+:/);
   assert.equal(await text("grep", { pattern: "$(touch pwned)", fixed: true, path: "README.md" }), "(no matches)");
   assert.match(await text("find", { pattern: "^search-tools\\.ts$" }), /search-tools\.ts/);
+  // A failed search is an error, for fd (which exits 1 on a bad pattern or path) as for rg (which exits 2).
+  for (const [name, args] of [["find", { pattern: "[" }], ["find", { pattern: "x", path: "/nonexistent-dir-teamwork" }], ["grep", { pattern: "[" }]] as const) {
+    assert.equal((await tool(name).execute(args, api, BACKGROUND_CONTEXT)).isError, true, `${name} ${JSON.stringify(args)}`);
+  }
+  assert.equal(await text("find", { pattern: "^zz-no-such-file$" }), "(no matches)");
+  // Pi's own copy under <agentDir>/bin wins over PATH, as for Pi's grep and find tools.
+  const agentDir = await (await import("node:fs/promises")).mkdtemp(`${(await import("node:os")).tmpdir()}/teamwork-agent-`);
+  await (await import("node:fs/promises")).mkdir(`${agentDir}/bin`);
+  await (await import("node:fs/promises")).writeFile(`${agentDir}/bin/rg`, "#!/bin/sh\necho from-pi-bin\n", { mode: 0o755 });
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  try { assert.equal((await text("grep", { pattern: "x" })).trim(), "from-pi-bin"); }
+  finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; }
+  // A search past the output limit stops there instead of failing.
+  assert.match(await text("grep", { pattern: ".", path: "node_modules" }), /\(truncated; narrow the pattern or path\)$/);
+});
+
+test("a close started while the runtime opens wins: the open waits and reopens, never handing out a closed harness", async () => {
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  const opening = getDurableRuntime(ctx, "pi-teamwork-race");
+  const closed = closeDurableRuntime(ctx, "pi-teamwork-race");
+  const runtime = await opening;
+  await closed;
+  // The handed-out runtime is live: a commit works on it.
+  await runtime.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 1; }, BACKGROUND_CONTEXT);
+  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-race"), true);
+  await closeDurableRuntime(ctx, "pi-teamwork-race");
+});
+
+test("the status bar follows a fresh session, and reopening its runtime publishes no new registry", async () => {
+  const { Workflows, default: teamwork } = await import("./index.ts");
+  const commands: Record<string, any> = {}, status: (string | undefined)[] = [];
+  teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text) } };
+  await commands.teamwork.handler("status", ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  let published = 0;
+  const unsubscribe = runtime.registry.subscribe(() => published++);
+  await commands.teamwork.handler("status", ctx);
+  assert.equal(published, 0);
+  unsubscribe();
+  const workflow = { id: "w1", mode: "single", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running" }], status: "running" } as any;
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(status.at(-1) ?? "", /^teamwork: /);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a job whose worker records are gone frees its slot, so a queued task starts", async () => {
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
+  const on: Record<string, Function> = {};
+  teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  // Every slot holds a job whose conversation is missing; a fifth task waits behind them.
+  const task = (status: string) => ({ role: "scout", task: "t", instructions: "i", tools: ["read"], status });
+  await runtime.harness.commit(async (tx) => {
+    const state = await tx.doc(Workflows);
+    for (let index = 0; index < 4; index++) {
+      state.workflows.push({ id: `w${index}`, mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ ...task("running"), jobId: `j${index}` }] } as any);
+      state.jobs.push({ id: `j${index}`, workflowId: `w${index}`, taskIndex: 0, role: "scout", prompt: "t", conversationId: 9000 + index, submissionId: 9000 + index, status: "running" } as any);
+    }
+    state.workflows.push({ id: "queued", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [task("pending")] } as any);
+  }, BACKGROUND_CONTEXT);
+  await on.session_start({}, ctx);
+  const deadline = Date.now() + 3000;
+  let queued;
+  while (Date.now() < deadline) {
+    queued = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.workflows.find((workflow) => workflow.id === "queued");
+    if (queued?.tasks[0].status !== "pending") break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  // It left the queue: started, or failed on its unknown model, either way not stuck behind the dead jobs.
+  assert.notEqual(queued?.tasks[0].status, "pending");
+  await closeDurableRuntime(ctx, "pi-teamwork");
 });

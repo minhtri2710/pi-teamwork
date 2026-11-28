@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
+
+const DOWN = "\u001b[B", PAGE_DOWN = "\u001b[6~", ESC = "\u001b";
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("the pane lists workflows, follows pushed changes, answers the selected one's parked call, and cancels on y", async () => {
+  initTheme();
+  let workflows: PaneWorkflow[] = [
+    { id: "w1", title: "w1 parallel running · worker", active: true, parked: [{ taskId: 7, command: "git push" }, { taskId: 9, command: "git rebase main" }] },
+    { id: "w2", title: "w2 single done · scout", active: false, parked: [] },
+  ];
+  const decided: unknown[] = [], cancelled: string[] = [], notices: string[] = [], details: string[] = [];
+  let changed: (() => void) | undefined, unsubscribed = false;
+  const source = {
+    load: async () => workflows,
+    subscribe: (listener: () => void) => { changed = listener; return () => { unsubscribed = true; }; },
+    detail: async (id: string) => { details.push(id); return Array.from({ length: 60 }, (_, index) => `${id} line ${index + 1}`); },
+    decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; },
+    cancel: async (id: string) => { cancelled.push(id); },
+  };
+  const ui = {
+    notify: (message: string) => notices.push(message),
+    custom: async (factory: Function) => {
+      const tui = { terminal: { rows: 40 }, requestRender: () => {} };
+      const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
+      const pane = factory(tui, theme, new KeybindingsManager(TUI_KEYBINDINGS), () => { closed = true; });
+      let closed = false;
+      await tick();
+      const screen = pane.render(100).join("\n");
+      assert.match(screen, /1 active · 2 total · 2 awaiting approval/);
+      assert.match(screen, /teamwork:7 waits: git push/);
+      assert.match(screen, /a\/d allow\/deny it/);
+      assert.match(screen, /w1 line 1\b/);
+      // Hints come from the keybindings, not fixed strings.
+      assert.match(screen, /up\/down workflow · pageUp\/pageDown scroll .* escape\/ctrl\+c close/);
+      pane.handleInput(PAGE_DOWN);
+      assert.match(pane.render(100).join("\n"), /w1 line 21\b/);
+      pane.handleInput("d");
+      pane.handleInput("a");
+      pane.handleInput("x");
+      assert.match(pane.render(100).join("\n"), /Cancel workflow w1 and stop its workers\? y\/n/);
+      pane.handleInput("n");
+      pane.handleInput("x");
+      pane.handleInput("y");
+      // A pushed change redraws the list without a poll.
+      workflows = [{ ...workflows[0]!, parked: [] }, workflows[1]!];
+      changed!();
+      await tick();
+      assert.doesNotMatch(pane.render(100).join("\n"), /waits:/);
+      pane.handleInput(DOWN);
+      await tick();
+      pane.handleInput("a");
+      pane.handleInput("x");
+      await tick();
+      pane.handleInput(ESC);
+      assert.ok(closed);
+      pane.dispose();
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+  assert.deepEqual([...new Set(details)], ["w1", "w2"]);
+  // The finished workflow has no parked call and cannot be cancelled, so its a and x do nothing.
+  assert.deepEqual(decided, [[7, false], [7, true]]);
+  assert.deepEqual(cancelled, ["w1"]);
+  assert.ok(unsubscribed);
+  await openTeamworkPane({ mode: "rpc", ui } as any, source);
+  assert.match(notices.at(-1)!, /requires interactive mode/);
+});

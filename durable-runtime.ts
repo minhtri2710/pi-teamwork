@@ -13,8 +13,9 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string>; drive?: Promise<void> };
 type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean };
 const RUNTIME_KEY = Symbol.for("pi-durable-extension.runtimes");
-const pending = new Map<string, Promise<CachedRuntime>>();
-const closing = new Map<string, Promise<void>>();
+// Opens and closes in flight, process-wide like the runtimes, so an instance started by /reload sees them too.
+const pending: Map<string, Promise<CachedRuntime>> = ((globalThis as Record<symbol, any>)[Symbol.for("pi-durable-extension.opening")] ??= new Map());
+const closing: Map<string, Promise<void>> = ((globalThis as Record<symbol, any>)[Symbol.for("pi-durable-extension.closing")] ??= new Map());
 
 function runtimes(): Map<string, CachedRuntime> {
   const global = globalThis as typeof globalThis & { [RUNTIME_KEY]?: Map<string, CachedRuntime> };
@@ -95,7 +96,10 @@ export async function getDurableRuntime(ctx: ExtensionContext, namespace: string
   }
   if (!cached) return getDurableRuntime(ctx, namespace, extensions);
   if (cached.sessionId !== sessionId) throw new Error("Durable session identity mismatch");
-  for (const extension of extensions) cached.registry.install(extension);
+  // An install publishes a new registry, which wakes every call parked at a gate, so only a missing extension is
+  // installed. One already there by name stays, also the copy an instance before /reload installed: the guards and the
+  // board keep their per-instance state on globalThis, so an earlier copy reaches the live instance.
+  for (const extension of extensions) if (!cached.registry.snapshot().extension(extension.name)) cached.registry.install(extension);
   syncModels(cached.models, ctx.modelRegistry);
   cached.harness.resume();
   return cached;
@@ -163,15 +167,16 @@ export async function closeDurableRuntime(ctx: ExtensionContext, namespace: stri
   const { path } = databasePath(ctx, namespace);
   const alreadyClosing = closing.get(path);
   if (alreadyClosing) return alreadyClosing;
-  let runtime = runtimes().get(path);
-  const opening = pending.get(path);
-  if (!runtime && opening) runtime = await opening;
-  if (!runtime) return;
-  runtimes().delete(path);
-  const closingRuntime = runtime.harness.close(BACKGROUND_CONTEXT).finally(async () => {
-    await runtime!.releaseLock();
-    closing.delete(path);
-  });
+  const found = runtimes().get(path), opening = pending.get(path);
+  if (!found && !opening) return;
+  // Registered before any await, so an open that finishes meanwhile sees the close and waits for it.
+  const closingRuntime = (async () => {
+    const runtime = found ?? await opening!.catch(() => undefined);
+    if (!runtime) return;
+    if (runtimes().get(path) === runtime) runtimes().delete(path);
+    try { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    finally { await runtime.releaseLock(); }
+  })().finally(() => closing.delete(path));
   closing.set(path, closingRuntime);
   await closingRuntime;
 }

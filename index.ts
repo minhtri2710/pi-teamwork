@@ -3,7 +3,8 @@ import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@eare
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { defineDoc, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,6 +12,7 @@ import { SearchTools } from "./search-tools.ts";
 import { getDurableRuntime, closeDurableRuntime, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
 import { assistantText } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
+import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 
 const MAX_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -24,9 +26,9 @@ export const Workflows = defineDoc<WorkflowsState>({ kind: "teamwork.workflows",
 const durableTools = [...CodingTools.tools ?? [], ...SearchTools.tools ?? []] as ToolRegistration[];
 const toolsByName = new Map(durableTools.map((tool) => [tool.name, tool]));
 const DEFAULT_ROLES = new Map<string, Role>([
-  ["scout", { instructions: "Inspect and report evidence; do not change files.", tools: ["read"] }],
-  ["worker", { instructions: "Complete only the assigned task. Report changed files and verification.", tools: ["read", "bash", "edit", "write"] }],
-  ["reviewer", { instructions: "Review the requested change. Do not edit files; report concrete findings.", tools: ["read"] }],
+  ["scout", { instructions: "Inspect and report evidence; do not change files.", tools: ["read", "grep", "find"] }],
+  ["worker", { instructions: "Complete only the assigned task. Report changed files and verification.", tools: ["read", "grep", "find", "bash", "edit", "write"] }],
+  ["reviewer", { instructions: "Review the requested change. Do not edit files; report concrete findings.", tools: ["read", "grep", "find"] }],
 ]);
 const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: `One of ${[...toolsByName.keys()].join(", ")}` }))) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
@@ -82,12 +84,15 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         const state = await tx.doc(Workflows);
         const current = state.jobs.find((item) => item.id === job.id);
         const workflow = state.workflows.find((item) => item.id === job.workflowId);
-        if (!current || current.status !== "running" || !workflow) return;
+        if (!current || current.status !== "running") return;
+        // The job leaves its slot even when its workflow record is gone.
         current.status = "failed";
         current.error = message;
-        failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, "failed", undefined, message);
+        if (workflow) failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, "failed", undefined, message);
       }, BACKGROUND_CONTEXT);
       if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
+      // The failed job's slot is free, as after a settled one.
+      void requestDrive(runtime).catch(() => {});
     } catch { /* Closing the runtime rejects both the waiter and this recovery commit; restart resumes the job. */ }
   } finally {
     runtime.settling.delete(job.id);
@@ -186,12 +191,49 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
 }
 /** pi-guards, when installed: its contract on globalThis (see that package's registry.ts). */
 type ParkedCall = { taskId: number; conversationId: number; command: string; reason: string };
-type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; init(config: { review?: boolean; testCommand?: string }): ((tx: any, id: any) => Promise<void>) | undefined; opened(host: string, harness: unknown): void; closed(host: string): void; pending(host: string): Promise<readonly ParkedCall[]> };
+type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; init(config: { review?: boolean; testCommand?: string }): ((tx: any, id: any) => Promise<void>) | undefined; opened(host: string, harness: unknown, signals: typeof defineSignal): void; closed(host: string): void; pending(host: string): readonly ParkedCall[]; subscribe(host: string, listener: () => void): () => void; decide(host: string, taskId: number, allow: boolean, note?: string): Promise<string>; watch(host: string): () => void };
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 async function openRuntime(ctx: ExtensionContext) {
   const runtime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
-  guards()?.opened("teamwork", runtime.harness);
+  guards()?.opened("teamwork", runtime.harness, defineSignal);
+  if (ctx.hasUI) void trackStatus(ctx.ui, runtime).catch(() => {});
   return runtime;
+}
+// The status bar follows the open runtime: running and queued tasks, and workers parked on an approval.
+let tracked: { runtime: DurableRuntime; stopped: boolean; stop: () => void } | undefined;
+async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) {
+  if (tracked?.runtime === runtime) return;
+  stopStatus(ui);
+  // Claimed before the await, so concurrent opens of one runtime start one watcher.
+  const own: NonNullable<typeof tracked> = { runtime, stopped: false, stop: () => { own.stopped = true; } };
+  tracked = own;
+  // A fresh session has no workflow record yet, and watchDoc() gives none for an unwritten document: create it first.
+  const watch = await runtime.harness.commit(async (tx) => { await tx.doc(Workflows); }, BACKGROUND_CONTEXT).then(() => runtime.harness.watchDoc(Workflows, BACKGROUND_CONTEXT)).catch(() => undefined);
+  if (!watch || own.stopped) {
+    void watch?.stop();
+    // Released, so a later open can try again instead of finding this attempt's claim.
+    if (tracked === own) tracked = undefined;
+    return;
+  }
+  const render = () => {
+    // A change queued before the stop lands after it; the cleared status stays cleared.
+    if (own.stopped) return;
+    const state = watch.value, parked = parkedByConversation();
+    const running = state.jobs.filter((job) => job.status === "running");
+    const waiting = running.filter((job) => parked.has(job.conversationId)).length;
+    const queued = state.workflows.some((workflow) => workflow.status === "running" && workflow.tasks.some((task) => task.status === "pending"));
+    ui.setStatus("pi-teamwork", running.length || queued ? `teamwork: ${queueLine(state)}${waiting ? ` · ${waiting} awaiting approval` : ""}` : undefined);
+  };
+  const unsubscribe = onParkedChange(render);
+  own.stop = () => { own.stopped = true; unsubscribe(); void watch.stop(); };
+  void watch.closed.then(() => { if (tracked === own) stopStatus(ui); });
+  watch.start(async (call) => { if (call.kind === "value") render(); });
+  render();
+}
+function stopStatus(ui?: ExtensionContext["ui"]) {
+  tracked?.stop();
+  tracked = undefined;
+  ui?.setStatus("pi-teamwork", undefined);
 }
 async function resumeJobs(ctx: ExtensionContext) {
   if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) return;
@@ -208,7 +250,9 @@ function workerCompaction(pi: ExtensionAPI) {
 }
 const run = promisify(execFile);
 const preview = (text: string, max = 160) => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat; };
-const parkedByConversation = async () => new Map(((await guards()?.pending("teamwork").catch(() => [])) ?? []).map((call) => [call.conversationId, call]));
+const parkedByConversation = () => new Map((guards()?.pending("teamwork") ?? []).map((call) => [call.conversationId, call]));
+/** Calls `listener` whenever the guards' parked calls for teamwork change; a no-op without pi-guards. */
+const onParkedChange = (listener: () => void) => guards()?.subscribe("teamwork", listener) ?? (() => {});
 const queueLine = (state: Readonly<WorkflowsState>) => {
   const running = state.jobs.filter((job) => job.status === "running").length;
   const queued = state.workflows.filter((workflow) => workflow.status === "running").reduce((count, workflow) => count + (workflow.mode === "chain" ? Number(workflow.tasks.some((task) => task.status === "pending")) : workflow.tasks.filter((task) => task.status === "pending").length), 0);
@@ -247,7 +291,8 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     const dirty = await uncommittedWork(workflow.cwd);
     if (dirty.length) lines.push("Uncommitted changes, possibly a stopped worker's partial work:", ...dirty.map((line) => `  ${line}`));
   }
-  return lines.join("\n");
+  // Worker text (errors, tool calls) reaches the terminal through these lines: no escape sequence of it may run there.
+  return lines.map(replaceControlCharacters).join("\n");
 }
 
 export async function workflowStatus(runtime: DurableRuntime, id?: string) {
@@ -256,20 +301,63 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
-  const parked = await parkedByConversation();
+  const parked = parkedByConversation();
   return (await Promise.all(chosen.map((workflow) => describeWorkflow(runtime, workflow, state, parked)))).join("\n\n");
 }
 
-const APPROVAL_POLL_MS = 15_000;
+const PANE_WORKFLOWS = 10;
+/** The pane's view, newest first: the latest ten workflows, and any older one still active. */
+function paneSource(runtime: DurableRuntime) {
+  const host = guards();
+  return {
+    async load(): Promise<PaneWorkflow[]> {
+      const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+      if (!state) return [];
+      const parked = parkedByConversation();
+      const isActive = (workflow: Readonly<Workflow>) => workflow.status === "running" || workflow.status === "cancelling";
+      const shown = [...state.workflows].reverse().filter((workflow, index) => isActive(workflow) || index < PANE_WORKFLOWS);
+      return shown.map((workflow) => ({
+        id: workflow.id,
+        active: isActive(workflow),
+        title: `${workflow.id} ${workflow.mode} ${workflow.status} · ${workflow.tasks.map((task) => task.role).join(", ")}`,
+        parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); const call = job && task.status === "running" ? parked.get(job.conversationId) : undefined; return call ? [{ taskId: call.taskId, command: call.command }] : []; }),
+      }));
+    },
+    subscribe: (listener: () => void) => {
+      // Workflow records and parked calls are both pushed: the document watch and the guards' task-graph listener.
+      // The pane opens only when a workflow exists, so the document is already written.
+      let stopped = false, watch: Awaited<ReturnType<typeof runtime.harness.watchDoc<WorkflowsState>>>;
+      void runtime.harness.watchDoc(Workflows, BACKGROUND_CONTEXT).then((opened) => {
+        watch = opened;
+        if (stopped) return void opened?.stop();
+        opened?.start(async (call) => { if (call.kind === "value") listener(); });
+      }).catch(() => {});
+      const unsubscribe = onParkedChange(listener);
+      // Held as long as the pane is open: it answers teamwork's calls with a/d, and a guards prompt would take its keys.
+      const release = host?.watch("teamwork") ?? (() => {});
+      return () => { stopped = true; unsubscribe(); release(); void watch?.stop(); };
+    },
+    // Only the selected workflow reads worker transcripts and git, so a refresh stays cheap with many workflows.
+    async detail(workflowId: string): Promise<string[]> {
+      const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+      const workflow = state?.workflows.find((item) => item.id === workflowId);
+      return workflow ? (await describeWorkflow(runtime, workflow, state!, parkedByConversation())).split("\n") : [];
+    },
+    ...(host ? { decide: (taskId: number, allow: boolean) => host.decide("teamwork", taskId, allow) } : {}),
+    cancel: (workflowId: string) => cancelWorkflows(runtime, new Set([workflowId])),
+  };
+}
+
 export async function waitForWorkflow(runtime: DurableRuntime, id: string, signal: AbortSignal | undefined, onUpdate?: (event: any) => void) {
   const stopped = `Stopped waiting; durable workflow ${id} continues in the background. Check it with teamwork_status, or cancel it with /teamwork cancel.`;
   const watch = await runtime.harness.watchDoc(Workflows, BACKGROUND_CONTEXT);
   if (!watch) throw new Error("Workflow record disappeared");
   return await new Promise<Workflow>((resolve, reject) => {
-    let done = false, last = "", parked = new Map<number, ParkedCall>();
-    const finish = (error?: Error, workflow?: Workflow) => { if (done) return; done = true; clearInterval(poll); signal?.removeEventListener("abort", abort); void watch.stop(); if (error) reject(error); else resolve(workflow!); };
+    let done = false, last = "";
+    const finish = (error?: Error, workflow?: Workflow) => { if (done) return; done = true; unsubscribe(); signal?.removeEventListener("abort", abort); void watch.stop(); if (error) reject(error); else resolve(workflow!); };
     const abort = () => finish(new Error(stopped));
     const check = (state: Readonly<WorkflowsState>) => {
+      const parked = parkedByConversation();
       if (done) return;
       const workflow = state.workflows.find((item) => item.id === id);
       if (!workflow) return finish(new Error("Workflow record disappeared"));
@@ -281,9 +369,8 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
       if (progress !== last) { last = progress; onUpdate?.({ content: [{ type: "text", text: `Teamwork ${id}: ${workflow.status} · ${queueLine(state)}\n${tasks.join("\n")}` }], details: workflow }); }
       if (workflow.status !== "running" && workflow.status !== "cancelling" && !workflow.tasks.some((task) => task.status === "running")) finish(undefined, workflow as Workflow);
     };
-    // A parked approval changes no workflow record, so poll the guards for it.
-    const poll = setInterval(() => void parkedByConversation().then((next) => { parked = next; check(watch.value); }).catch(() => {}), APPROVAL_POLL_MS);
-    poll.unref?.();
+    // A parked approval changes no workflow record; the guards say when their list changes.
+    const unsubscribe = onParkedChange(() => check(watch.value));
     if (signal?.aborted) return abort();
     signal?.addEventListener("abort", abort, { once: true });
     void watch.closed.then(() => finish(new Error(stopped)));
@@ -300,7 +387,11 @@ export default function (pi: ExtensionAPI) {
       const tools = params.tools === undefined ? ["read"] : [...params.tools];
       roleTools(tools);
       const runtime = await openRuntime(ctx);
-      await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); (state.roles ??= {})[params.name] = { instructions: params.instructions, tools }; }, BACKGROUND_CONTEXT);
+      await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows);
+        // Assigned, then written through the draft: a write into the fresh object itself would not be recorded.
+        state.roles ??= {};
+        state.roles[params.name] = { instructions: params.instructions, tools };
+      }, BACKGROUND_CONTEXT);
       return { content: [{ type: "text", text: `Defined teamwork role ${params.name}.` }], details: { name: params.name, tools } };
     },
   });
@@ -342,10 +433,12 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: await workflowStatus(await openRuntime(ctx), params.workflowId) }], details: {} };
     },
   });
-  pi.registerCommand("teamwork", { description: "Run, list, or cancel Durable Pi subagents", handler: async (args, ctx) => {
+  pi.registerCommand("teamwork", { description: "Open the teamwork pane, or run <task>, status, cancel", handler: async (args, ctx) => {
     const runtime = await openRuntime(ctx);
     const input = args.trim();
-    if (input === "status" || !input) {
+    if (!input && ctx.mode === "tui") {
+      await openTeamworkPane(ctx, paneSource(runtime));
+    } else if (input === "status" || !input) {
       ctx.ui.notify(await workflowStatus(runtime), "info");
     } else if (input === "cancel") {
       await cancelWorkflows(runtime);
@@ -353,5 +446,5 @@ export default function (pi: ExtensionAPI) {
     } else pi.sendUserMessage(`Use the teamwork_workflow tool to handle this request with one-level task delegation: ${input}`, { deliverAs: "followUp" });
   } });
   pi.on("session_start", (_event, ctx) => { void resumeJobs(ctx).catch((error) => ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error))); });
-  pi.on("session_shutdown", async (event: any, ctx) => { if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
+  pi.on("session_shutdown", async (event: any, ctx) => { stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
 }
