@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { SearchTools } from "./search-tools.ts";
 import { getDurableRuntime, closeDurableRuntime, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
 import { assistantText } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 
 const MAX_TASKS = 8;
@@ -223,6 +223,9 @@ async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) 
     const waiting = running.filter((job) => parked.has(job.conversationId)).length;
     const queued = state.workflows.some((workflow) => workflow.status === "running" && workflow.tasks.some((task) => task.status === "pending"));
     ui.setStatus("pi-teamwork", running.length || queued ? `teamwork: ${queueLine(state)}${waiting ? ` · ${waiting} awaiting approval` : ""}` : undefined);
+    const jobOf = (workflowId: string, index: number) => running.find((job) => job.workflowId === workflowId && job.taskIndex === index);
+    const steps = checklist(state.workflows, (workflowId, index) => { const job = jobOf(workflowId, index); return !!job && parked.has(job.conversationId); });
+    ui.setWidget("pi-teamwork-steps", steps.length ? steps.map((line) => replaceControlCharacters(line)) : undefined, { placement: "aboveEditor" });
   };
   const unsubscribe = onParkedChange(render);
   own.stop = () => { own.stopped = true; unsubscribe(); void watch.stop(); };
@@ -234,6 +237,7 @@ function stopStatus(ui?: ExtensionContext["ui"]) {
   tracked?.stop();
   tracked = undefined;
   ui?.setStatus("pi-teamwork", undefined);
+  ui?.setWidget("pi-teamwork-steps", undefined);
 }
 async function resumeJobs(ctx: ExtensionContext) {
   if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) return;

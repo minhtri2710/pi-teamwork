@@ -53,3 +53,22 @@ export function cancelWorkflow(workflow: WorkflowState) {
   if (workflow.tasks.every((task) => task.status !== "running")) workflow.status = "cancelled";
   return true;
 }
+
+const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "○", running: "●", done: "✓", failed: "✗", aborted: "–", approval: "!" };
+/**
+ * The live checklist of running workflows, one task per line, at most `max` lines across them: a list cut short says how
+ * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
+ */
+export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] })[], approval: (workflowId: string, index: number) => boolean = () => false, max = 7): string[] {
+  const lines: string[] = [];
+  for (const workflow of workflows.filter((item) => item.status === "running" || item.status === "cancelling")) {
+    const done = workflow.tasks.filter((task) => task.status === "done").length;
+    const failed = workflow.tasks.filter((task) => task.status === "failed" || task.status === "aborted").length;
+    lines.push(`${workflow.id} · ${workflow.mode} · ${done}/${workflow.tasks.length} done${failed ? ` · ${failed} failed` : ""}${workflow.status === "cancelling" ? " · cancelling" : ""}`);
+    workflow.tasks.forEach((task, index) => {
+      const mark = task.status === "running" && approval(workflow.id, index) ? MARK.approval : MARK[task.status];
+      lines.push(`  ${mark} ${task.role}: ${task.task.replace(/\s+/g, " ").slice(0, 70)}${mark === MARK.approval ? " (awaiting approval)" : ""}`);
+    });
+  }
+  return lines.length > max ? [...lines.slice(0, max - 1), `  ⋮ ${lines.length - max + 1} more`] : lines;
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assistantText } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
 
 test("assistant output extracts text from the durable answer entry", () => {
   assert.equal(assistantText({ model: [{ role: "assistant", content: [{ type: "text", text: "answer" }, { type: "thinking", thinking: "hidden" }] }] } as any), "answer");
@@ -54,4 +54,19 @@ test("chain consumes one active slot and cancellation is durable", () => {
   settleWorkflowTask(active, 0, "aborted");
   assert.equal(active.status, "cancelled");
   assert.equal(activeTaskSlots([active]), 0);
+});
+
+test("the checklist shows running workflows' tasks with their state and cuts a long list with a count", () => {
+  const task = (role: string, status: string) => ({ role, task: `${role} work`, status }) as any;
+  const workflows = [
+    { id: "w1", mode: "chain", status: "running", tasks: [task("scout", "done"), task("builder", "running"), task("tester", "pending")] },
+    { id: "w0", mode: "single", status: "done", tasks: [task("old", "done")] },
+  ] as any;
+  assert.deepEqual(checklist(workflows, (id, index) => id === "w1" && index === 1), ["w1 · chain · 1/3 done", "  ✓ scout: scout work", "  ! builder: builder work (awaiting approval)", "  ○ tester: tester work"]);
+  const long = [{ id: "w2", mode: "parallel", status: "running", tasks: Array.from({ length: 9 }, (_, i) => task(`r${i}`, i ? "pending" : "failed")) }] as any;
+  const lines = checklist(long);
+  assert.equal(lines.length, 7);
+  assert.equal(lines[0], "w2 · parallel · 0/9 done · 1 failed");
+  assert.equal(lines.at(-1), "  ⋮ 4 more");
+  assert.deepEqual(checklist([workflows[1]]), []);
 });

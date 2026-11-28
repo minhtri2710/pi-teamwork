@@ -189,7 +189,8 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   const { Workflows, default: teamwork } = await import("./index.ts");
   const commands: Record<string, any> = {}, status: (string | undefined)[] = [];
   teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text) } };
+  const widgets: (string[] | undefined)[] = [];
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, lines?: string[]) => widgets.push(lines) } };
   await commands.teamwork.handler("status", ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   let published = 0;
@@ -201,6 +202,10 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.match(status.at(-1) ?? "", /^teamwork: /);
+  assert.deepEqual(widgets.at(-1), ["w1 · single · 0/1 done", "  ● scout: t"]);
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows[0].status = "done"; state.workflows[0].tasks[0].status = "done"; state.jobs[0].status = "done"; }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(widgets.at(-1), undefined, "the checklist hides once no workflow runs");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
