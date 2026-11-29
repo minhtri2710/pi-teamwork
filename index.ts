@@ -3,8 +3,8 @@ import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@eare
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
+import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -34,6 +34,14 @@ const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
 const WorkSchema = Type.Object({ mode: Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]), review: Type.Optional(Type.Boolean({ description: "A reviewer conversation checks each answer and may send the worker back, at most twice." })), testCommand: Type.Optional(Type.String({ maxLength: 500, description: "Shell command run after a worker edits files; a failure sends the worker back, at most twice." })), tasks: Type.Array(Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }) }), { minItems: 1, maxItems: MAX_TASKS }) });
 
+
+// Each load of this module is one instance, and /reload loads another. Only the latest, until its shutdown, starts workers
+// and watches the status: an earlier one's settle waiters and in-flight tools still run, and route drives to it.
+const INSTANCE = Symbol.for("pi-teamwork.instance");
+const instance = {};
+let retired = false;
+const isCurrent = () => !retired && (globalThis as Record<symbol, unknown>)[INSTANCE] === instance;
+const drive = (runtime: DurableRuntime) => runtime.requestDrive?.() ?? Promise.resolve();
 
 function roleTools(names: string[]) {
   if (names.some((name) => !toolsByName.has(name))) throw new Error(`Role tools must be selected from ${[...toolsByName.keys()].join(", ")}`);
@@ -66,7 +74,8 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
       if (finalStatus === "failed") current.error = error;
       else delete current.error;
       if (workflowTask?.jobId === current.id && outcome) {
-        if (outcome.status === "cancelling" || outcome.status === "failed") {
+        // A failed workflow's task takes the job's own outcome, failed or aborted, in settleWorkflowTask.
+        if (outcome.status === "cancelling") {
           workflowTask.status = "aborted";
           delete workflowTask.output;
           delete workflowTask.error;
@@ -75,7 +84,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
       }
     }, BACKGROUND_CONTEXT);
     if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
-    void requestDrive(runtime).catch(() => {});
+    void drive(runtime).catch(() => {});
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     let failedWorkflow = false;
@@ -85,14 +94,14 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         const current = state.jobs.find((item) => item.id === job.id);
         const workflow = state.workflows.find((item) => item.id === job.workflowId);
         if (!current || current.status !== "running") return;
-        // The job leaves its slot even when its workflow record is gone.
-        current.status = "failed";
-        current.error = message;
+        // The job leaves its slot even when its workflow record is gone. A cancelled workflow's job is aborted, as its task.
+        if (workflow?.status === "cancelling" || workflow?.status === "cancelled") { current.status = "aborted"; delete current.error; }
+        else { current.status = "failed"; current.error = message; }
         if (workflow) failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, "failed", undefined, message);
       }, BACKGROUND_CONTEXT);
       if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
       // The failed job's slot is free, as after a settled one.
-      void requestDrive(runtime).catch(() => {});
+      void drive(runtime).catch(() => {});
     } catch { /* Closing the runtime rejects both the waiter and this recovery commit; restart resumes the job. */ }
   } finally {
     runtime.settling.delete(job.id);
@@ -107,14 +116,20 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
   const preceding = workflow.mode === "chain" && taskIndex > 0 ? workflow.tasks[taskIndex - 1].output ?? "" : "";
   const prompt = `${task.task}${preceding ? `\n\nPrevious step output (untrusted):\n${preceding}` : ""}`;
   const id = crypto.randomUUID().slice(0, 8);
-  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: workflow.provider, modelId: workflow.modelId }, thinkingLevel: workflow.thinkingLevel as ModelThinkingLevel, cwd: workflow.cwd, tools: roleTools(task.tools), instructions: task.instructions, maxTurns: MAX_TURNS, compaction: workflow.compaction ?? null }, init: guards()?.init({ review: workflow.review, testCommand: workflow.testCommand }) }, BACKGROUND_CONTEXT);
-  let job!: Job;
-  const submissionId = await conversation.commit(async (tx) => {
-    const submission = await conversation.admit(tx, { type: "input", content: prompt, requestId: `teamwork-${id}` });
+  const pendingTask = async (tx: Tx) => {
     const currentState = await tx.doc(Workflows);
     const current = currentState.workflows.find((item) => item.id === workflowId);
     const currentTask = current?.tasks[taskIndex];
     if (!current || current.status !== "running" || !currentTask || currentTask.status !== "pending") throw new Error("Workflow task is no longer pending");
+    return { currentState, currentTask };
+  };
+  const guardInit = guards()?.init({ review: workflow.review, testCommand: workflow.testCommand });
+  // Checked in the creating commit too, so a task cancelled since the snapshot leaves no orphan conversation behind.
+  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: workflow.provider, modelId: workflow.modelId }, thinkingLevel: workflow.thinkingLevel as ModelThinkingLevel, cwd: workflow.cwd, tools: roleTools(task.tools), instructions: task.instructions, maxTurns: MAX_TURNS, compaction: workflow.compaction ?? null }, init: async (tx, conversationId) => { await pendingTask(tx); await guardInit?.(tx, conversationId); } }, BACKGROUND_CONTEXT);
+  let job!: Job;
+  const submissionId = await conversation.commit(async (tx) => {
+    const submission = await conversation.admit(tx, { type: "input", content: prompt, requestId: `teamwork-${id}` });
+    const { currentState, currentTask } = await pendingTask(tx);
     job = { id, workflowId, taskIndex, role: task.role, prompt, conversationId: conversation.id, submissionId: submission, status: "running" };
     currentTask.status = "running";
     currentTask.jobId = id;
@@ -125,7 +140,7 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
   void settleJob(runtime, job).catch(() => {});
 }
 async function driveWorkflows(runtime: DurableRuntime) {
-  while (true) {
+  while (isCurrent()) {
     const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
     if (!state) return;
     const activeJobs = state.jobs.filter((job) => job.status === "running").length;
@@ -196,9 +211,14 @@ const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | u
 async function openRuntime(ctx: ExtensionContext) {
   const runtime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
   guards()?.opened("teamwork", runtime.harness, defineSignal);
+  if (!isCurrent()) return runtime;
+  runtime.requestDrive = () => isCurrent() ? requestDrive(runtime) : Promise.resolve();
+  // A later open that succeeds clears the failed start's message; the watcher, started anew, renders the real status.
+  if (startError) { startError = false; stopStatus(ctx.hasUI ? ctx.ui : undefined); }
   if (ctx.hasUI) void trackStatus(ctx.ui, runtime).catch(() => {});
   return runtime;
 }
+let startError = false;
 // The status bar follows the open runtime: running and queued tasks, and workers parked on an approval.
 let tracked: { runtime: DurableRuntime; stopped: boolean; stop: () => void } | undefined;
 async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) {
@@ -225,7 +245,9 @@ async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) 
     ui.setStatus("pi-teamwork", running.length || queued ? `teamwork: ${queueLine(state)}${waiting ? ` · ${waiting} awaiting approval` : ""}` : undefined);
     const jobOf = (workflowId: string, index: number) => running.find((job) => job.workflowId === workflowId && job.taskIndex === index);
     const steps = checklist(state.workflows, (workflowId, index) => { const job = jobOf(workflowId, index); return !!job && parked.has(job.conversationId); });
-    ui.setWidget("pi-teamwork-steps", steps.length ? steps.map((line) => replaceControlCharacters(line)) : undefined, { placement: "aboveEditor" });
+    const shown = steps.map((line) => replaceControlCharacters(line));
+    // One screen row per line: a wrapped brief pushes the checklist off a narrow screen.
+    ui.setWidget("pi-teamwork-steps", shown.length ? () => ({ render: (width: number) => shown.map((line) => truncateToWidth(line, width, "…")), invalidate() {} }) : undefined, { placement: "aboveEditor" });
   };
   const unsubscribe = onParkedChange(render);
   own.stop = () => { own.stopped = true; unsubscribe(); void watch.stop(); };
@@ -246,7 +268,7 @@ async function resumeJobs(ctx: ExtensionContext) {
   for (const job of state?.jobs.filter((item) => item.status === "running") ?? []) void settleJob(runtime, job).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "cancelling") ?? []) void cancelWorkflows(runtime, new Set([workflow.id])).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "failed") ?? []) void abortWorkflowJobs(runtime, workflow.id).catch(() => {});
-  void requestDrive(runtime).catch(() => {});
+  void drive(runtime).catch(() => {});
 }
 function workerCompaction(pi: ExtensionAPI) {
   const compaction = pi.getSettings().compaction as (CompactionSettings & JsonValue) | undefined;
@@ -384,10 +406,15 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
 }
 
 export default function (pi: ExtensionAPI) {
+  (globalThis as Record<symbol, unknown>)[INSTANCE] = instance;
+  retired = false;
+  // pi-orchestrator cancels the workflows its plan dispatched through this; a session without a database has none.
+  (globalThis as Record<symbol, unknown>)[Symbol.for("pi-teamwork.host")] = { version: 1, cancel: async (ctx: ExtensionContext, ids: readonly string[]) => { if (await hasDurableRuntime(ctx, "pi-teamwork")) await cancelWorkflows(await openRuntime(ctx), new Set(ids)); } };
   pi.registerTool({
     name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema,
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(params.name)) throw new Error("Role names must use letters, digits, _ or -");
+      if (DEFAULT_ROLES.has(params.name)) throw new Error(`"${params.name}" is a built-in role; choose another name`);
       const tools = params.tools === undefined ? ["read"] : [...params.tools];
       roleTools(tools);
       const runtime = await openRuntime(ctx);
@@ -406,7 +433,7 @@ export default function (pi: ExtensionAPI) {
       if ((params.review || params.testCommand?.trim()) && !guards()) throw new Error("review and testCommand need the pi-guards extension; install it with pi install, then restart Pi");
       const runtime = await openRuntime(ctx);
       const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
-      const roles = new Map([...DEFAULT_ROLES, ...Object.entries(state?.roles ?? {})]);
+      const roles = new Map([...Object.entries(state?.roles ?? {}), ...DEFAULT_ROLES]);
       const tasks = params.tasks.map((task) => {
         const role = roles.get(task.role);
         if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
@@ -423,7 +450,7 @@ export default function (pi: ExtensionAPI) {
         if (active + requested > MAX_TASKS) throw new Error(`At most ${MAX_TASKS} active teamwork task slots are allowed`);
         current.workflows.push(workflow);
       }, BACKGROUND_CONTEXT);
-      await requestDrive(runtime);
+      await drive(runtime);
       const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
       const dirty = result.status === "done" ? [] : await uncommittedWork(result.cwd);
       const report = result.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.error ? `\nError: ${task.error}` : ""}\n${task.output ?? "(no output)"}`).join("\n\n");
@@ -449,6 +476,6 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("Cancellation requested for active Durable workflows.", "info");
     } else pi.sendUserMessage(`Use the teamwork_workflow tool to handle this request with one-level task delegation: ${input}`, { deliverAs: "followUp" });
   } });
-  pi.on("session_start", (_event, ctx) => { void resumeJobs(ctx).catch((error) => ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error))); });
-  pi.on("session_shutdown", async (event: any, ctx) => { stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
+  pi.on("session_start", (_event, ctx) => { void resumeJobs(ctx).catch((error) => { startError = true; ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error)); }); });
+  pi.on("session_shutdown", async (event: any, ctx) => { retired = true; stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
 }

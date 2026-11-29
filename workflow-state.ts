@@ -26,9 +26,11 @@ export function settleWorkflowTask(workflow: WorkflowState, index: number, statu
     return false;
   }
   if (workflow.status === "failed") {
-    task.status = "aborted";
+    // A sibling of the failure stopped; one that failed on its own says so, as its job record does.
+    task.status = status === "failed" ? "failed" : "aborted";
     delete task.output;
-    delete task.error;
+    if (status === "failed" && error !== undefined) task.error = error;
+    else delete task.error;
     return false;
   }
   if (workflow.status !== "running") return false;
@@ -59,6 +61,9 @@ const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "�
  * The live checklist of running workflows, one task per line, at most `max` lines across them: a list cut short says how
  * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
  */
+/** One line of a task: paths by their last segment, so the line says what the task does; the widget cuts it to the screen. */
+export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(?:~|\.{0,2})?(?:\/[^\s/]+)+\/([^\s/]+)/g, "$1");
+
 export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] })[], approval: (workflowId: string, index: number) => boolean = () => false, max = 7): string[] {
   const lines: string[] = [];
   for (const workflow of workflows.filter((item) => item.status === "running" || item.status === "cancelling")) {
@@ -67,7 +72,7 @@ export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { 
     lines.push(`${workflow.id} · ${workflow.mode} · ${done}/${workflow.tasks.length} done${failed ? ` · ${failed} failed` : ""}${workflow.status === "cancelling" ? " · cancelling" : ""}`);
     workflow.tasks.forEach((task, index) => {
       const mark = task.status === "running" && approval(workflow.id, index) ? MARK.approval : MARK[task.status];
-      lines.push(`  ${mark} ${task.role}: ${task.task.replace(/\s+/g, " ").slice(0, 70)}${mark === MARK.approval ? " (awaiting approval)" : ""}`);
+      lines.push(`  ${mark} ${task.role}: ${brief(task.task)}${mark === MARK.approval ? " (awaiting approval)" : ""}`);
     });
   }
   return lines.length > max ? [...lines.slice(0, max - 1), `  ⋮ ${lines.length - max + 1} more`] : lines;

@@ -189,8 +189,9 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   const { Workflows, default: teamwork } = await import("./index.ts");
   const commands: Record<string, any> = {}, status: (string | undefined)[] = [];
   teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
-  const widgets: (string[] | undefined)[] = [];
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, lines?: string[]) => widgets.push(lines) } };
+  // The checklist is a component factory, so it cuts its lines to the screen width.
+  const widgets: (((...args: unknown[]) => { render(width: number): string[] }) | undefined)[] = [];
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, widget?: any) => widgets.push(widget) } };
   await commands.teamwork.handler("status", ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   let published = 0;
@@ -202,7 +203,9 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.match(status.at(-1) ?? "", /^teamwork: /);
-  assert.deepEqual(widgets.at(-1), ["w1 · single · 0/1 done", "  ● scout: t"]);
+  assert.deepEqual(widgets.at(-1)?.().render(80), ["w1 · single · 0/1 done", "  ● scout: t"]);
+  const { visibleWidth } = await import("@earendil-works/pi-tui");
+  assert.ok(widgets.at(-1)!().render(12).every((line) => visibleWidth(line) <= 12), "a line never wraps");
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows[0].status = "done"; state.workflows[0].tasks[0].status = "done"; state.jobs[0].status = "done"; }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(widgets.at(-1), undefined, "the checklist hides once no workflow runs");
@@ -236,4 +239,88 @@ test("a job whose worker records are gone frees its slot, so a queued task start
   // It left the queue: started, or failed on its unknown model, either way not stuck behind the dead jobs.
   assert.notEqual(queued?.tasks[0].status, "pending");
   await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a custom role may not take a built-in role's name", async () => {
+  const { default: teamwork } = await import("./index.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  await assert.rejects(tools.teamwork_define_role.execute("id", { name: "worker", instructions: "anything", tools: ["read"] }, undefined, undefined, ctx), /built-in role/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a task cancelled while its worker conversation is created leaves no conversation behind", async () => {
+  const { default: teamwork, Workflows, cancelWorkflows } = await import("./index.ts");
+  const on: Record<string, Function> = {};
+  teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const created: number[] = [];
+  let settled!: () => void;
+  const done = new Promise<void>((resolve) => { settled = resolve; });
+  const create = runtime.harness.createConversation.bind(runtime.harness);
+  // The cancel lands between startTask's snapshot and the creating commit.
+  runtime.harness.createConversation = async (options, context) => {
+    await cancelWorkflows(runtime, new Set(["w"]));
+    try { const conversation = await create(options, context); created.push(conversation.id); return conversation; }
+    finally { settled(); }
+  };
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  await on.session_start({}, ctx);
+  await done;
+  assert.deepEqual(created, []);
+  const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+  assert.equal(state?.workflows[0].status, "cancelled");
+  assert.deepEqual(state?.jobs, []);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a later successful open clears the failed session start's status", async () => {
+  const { default: teamwork } = await import("./index.ts");
+  const on: Record<string, Function> = {}, commands: Record<string, any> = {};
+  teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+  const status: (string | undefined)[] = [], widgets: unknown[] = [];
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, lines?: unknown) => widgets.push(lines) } };
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  // The start fails after its status watcher rendered, so the message is the last word.
+  const snapshot = runtime.harness.snapshot.bind(runtime.harness) as any;
+  (runtime.harness as any).snapshot = async (...args: unknown[]) => {
+    (runtime.harness as any).snapshot = snapshot;
+    while (widgets.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    throw new Error("start failed");
+  };
+  on.session_start({}, ctx);
+  for (let i = 0; i < 200 && status.at(-1) !== "start failed"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(status.at(-1), "start failed");
+  await commands.teamwork.handler("status", ctx);
+  assert.equal(status.at(-1), undefined);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+// Last: it registers a second module instance, as /reload does, and the first one is replaced.
+test("after a reload only the newest module instance starts workers and watches the status", async () => {
+  const { default: older, Workflows } = await import("./index.ts");
+  // A fresh module instance, as /reload's loader gives (its jiti runs without a module cache).
+  const reloaded = "./index.ts?reloaded";
+  const { default: newer } = await import(reloaded) as typeof import("./index.ts");
+  const register = (teamwork: typeof older) => { const on: Record<string, Function> = {}, commands: Record<string, any> = {}; teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any); return { on, commands }; };
+  const old = register(older);
+  await old.on.session_shutdown({ reason: "reload" }, { hasUI: false });
+  const current = register(newer);
+  const status: (string | undefined)[] = [];
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: () => {} } };
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  const taskStatus = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.workflows[0].tasks[0].status;
+  await old.on.session_start({}, ctx);
+  await old.commands.teamwork.handler("status", ctx);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(await taskStatus(), "pending", "the replaced instance starts no worker");
+  assert.deepEqual(status, [], "the replaced instance starts no status watcher");
+  await current.on.session_start({}, ctx);
+  for (let i = 0; i < 150 && await taskStatus() === "pending"; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.notEqual(await taskStatus(), "pending");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+  register(older);
 });

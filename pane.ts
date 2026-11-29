@@ -47,13 +47,14 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
     let list = new SelectList([], LIST_ROWS, listTheme);
     const layout = () => {
       header.clear();
-      for (const child of [new DynamicBorder((text) => theme.fg("borderAccent", text)), title, list, new DynamicBorder((text) => theme.fg("borderAccent", text))]) header.addChild(child);
+      // An empty SelectList says "No matching commands", so an emptied list leaves it out.
+      for (const child of [new DynamicBorder((text) => theme.fg("borderAccent", text)), title, ...(workflows.length ? [list] : []), new DynamicBorder((text) => theme.fg("borderAccent", text))]) header.addChild(child);
     };
     for (const child of [new DynamicBorder((text) => theme.fg("borderAccent", text)), status, waits, hint, new DynamicBorder((text) => theme.fg("borderAccent", text))]) footer.addChild(child);
     // SelectList takes its items once, so it is rebuilt when workflows change. A selection that left the list moves to
     // the first workflow, with its detail and scroll reset.
     const rebuild = () => {
-      if (!selected()) { selectedId = workflows[0]!.id; scroll = 0; }
+      if (!selected()) { selectedId = workflows[0]?.id ?? ""; scroll = 0; }
       list = new SelectList(workflows.map((workflow) => ({ value: workflow.id, label: `${workflow.parked.length ? "!" : workflow.active ? "●" : "○"} ${workflow.title}` })), LIST_ROWS, listTheme);
       list.setSelectedIndex(workflows.findIndex((workflow) => workflow.id === selectedId));
       list.onSelectionChange = (item) => { selectedId = item.value; scroll = 0; loadDetail(); };
@@ -61,6 +62,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
     };
     // One load at a time; one asked for meanwhile runs after it. A result is kept only for the workflow still selected.
     const loadDetail = () => {
+      if (!selected()) return;
       if (loading) { again = true; return; }
       const id = selectedId;
       loading = true;
@@ -83,7 +85,9 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
       reloading = true;
       void source.load().then((next) => {
         if (closed) return;
-        if (next.length) { workflows = next; rebuild(); }
+        // An emptied list shows so, instead of keeping workflows that are gone.
+        workflows = next;
+        rebuild();
         if (confirming && !selected()?.active) confirming = undefined;
         loadDetail();
         tui.requestRender();
@@ -116,7 +120,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         // Overlays render their component directly, outside the layout pass that clips a ScrollView, so the detail is
         // windowed here, in the rows the pane's maxHeight leaves after the list and the keys.
         const height = Math.max(12, Math.floor(tui.terminal.rows * 0.9));
-        const shown = current && current.id === bodyOf ? body : [theme.fg("dim", "Loading...")];
+        const shown = !current ? [theme.fg("dim", "No teamwork workflows.")] : current.id === bodyOf ? body : [theme.fg("dim", "Loading...")];
         const room = Math.max(1, Math.min(shown.length, height - top.length - bottom.length));
         scroll = Math.max(0, Math.min(scroll, shown.length - room));
         const middle = Array.from({ length: room }, (_, index) => truncateToWidth(` ${shown[scroll + index] ?? ""}`, width, "…"));

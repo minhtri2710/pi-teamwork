@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assistantText } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask, brief } from "./workflow-state.ts";
 
 test("assistant output extracts text from the durable answer entry", () => {
   assert.equal(assistantText({ model: [{ role: "assistant", content: [{ type: "text", text: "answer" }, { type: "thinking", thinking: "hidden" }] }] } as any), "answer");
@@ -35,6 +35,11 @@ test("failed workers stop pending tasks and concurrent slots stay bounded", () =
   assert.equal(cancelledSibling.tasks[0].status, "aborted");
   assert.equal(cancelledSibling.status, "failed");
   assert.equal(activeTaskSlots([cancelledSibling]), 0);
+  // A sibling that fails on its own after the workflow failed is failed, as its job record says, not aborted.
+  const failedSibling: any = { mode: "parallel", status: "failed", tasks: [{ status: "failed" }, { status: "running" }] };
+  assert.equal(settleWorkflowTask(failedSibling, 1, "failed", undefined, "second error"), false);
+  assert.deepEqual(failedSibling.tasks[1], { status: "failed", error: "second error" });
+  assert.equal(failedSibling.status, "failed");
   const aborted: any = { mode: "single", status: "running", tasks: [{ status: "running" }] };
   assert.equal(settleWorkflowTask(aborted, 0, "aborted"), true);
   assert.equal(aborted.status, "failed");
@@ -69,4 +74,5 @@ test("the checklist shows running workflows' tasks with their state and cuts a l
   assert.equal(lines[0], "w2 · parallel · 0/9 done · 1 failed");
   assert.equal(lines.at(-1), "  ⋮ 4 more");
   assert.deepEqual(checklist([workflows[1]]), []);
+  assert.equal(brief("Repos: /Users/me/Work/pi-swarm and ~/x/pi-schedule.\n Fix ./src/a.ts"), "Repos: pi-swarm and pi-schedule. Fix a.ts");
 });

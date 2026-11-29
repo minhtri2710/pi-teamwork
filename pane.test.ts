@@ -70,3 +70,31 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
   await openTeamworkPane({ mode: "rpc", ui } as any, source);
   assert.match(notices.at(-1)!, /requires interactive mode/);
 });
+
+test("the pane shows the empty state once every workflow is gone, instead of the last list", async () => {
+  initTheme();
+  let workflows: PaneWorkflow[] = [{ id: "w1", title: "w1 single running · scout", active: true, parked: [] }];
+  let changed: (() => void) | undefined;
+  const source = { load: async () => workflows, subscribe: (listener: () => void) => { changed = listener; return () => {}; }, detail: async (id: string) => [`${id} detail`], cancel: async () => {} };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+      await tick();
+      assert.match(pane.render(100).join("\n"), /w1 detail/);
+      workflows = [];
+      changed!();
+      await tick();
+      const screen = pane.render(100).join("\n");
+      assert.match(screen, /0 active · 0 total/);
+      assert.match(screen, /No teamwork workflows\./);
+      assert.doesNotMatch(screen, /w1/);
+      assert.doesNotMatch(screen, /x cancel/);
+      pane.handleInput("x");
+      assert.doesNotMatch(pane.render(100).join("\n"), /Cancel workflow/);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});

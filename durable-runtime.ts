@@ -10,7 +10,8 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 
-export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string>; drive?: Promise<void> };
+/** `requestDrive` is the latest extension instance's, so an instance replaced by /reload schedules through the new one. */
+export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string>; drive?: Promise<void>; requestDrive?: () => Promise<void> };
 type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean };
 const RUNTIME_KEY = Symbol.for("pi-durable-extension.runtimes");
 // Opens and closes in flight, process-wide like the runtimes, so an instance started by /reload sees them too.
