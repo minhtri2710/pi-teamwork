@@ -33,14 +33,25 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
       const screen = pane.render(100).join("\n");
       assert.match(screen, /1 active · 2 total · 2 awaiting approval/);
       assert.match(screen, /teamwork:7 waits: git push/);
-      assert.match(screen, /a\/d allow\/deny it/);
+      assert.match(screen, /a\/d allow\/deny/);
+      // A closed frame: every row starts and ends on a border.
+      for (const line of pane.render(100)) assert.match(line, /^[╭│├╰].*[╮│┤╯]$/);
+      // At the overlay's minimum width the key hint wraps instead of losing its last keys.
+      assert.match(pane.render(60).join("\n"), /escape\/ctrl\+c close/);
       assert.match(screen, /w1 line 1\b/);
       // Hints come from the keybindings, not fixed strings.
       assert.match(screen, /up\/down workflow · pageUp\/pageDown scroll .* escape\/ctrl\+c close/);
       pane.handleInput(PAGE_DOWN);
       assert.match(pane.render(100).join("\n"), /w1 line 21\b/);
       pane.handleInput("d");
+      // a only asks: the whole command is shown, and any key but y goes back without allowing.
       pane.handleInput("a");
+      assert.match(pane.render(100).join("\n"), /Allow teamwork:7\?/);
+      pane.handleInput("n");
+      assert.deepEqual(decided, [[7, false]]);
+      pane.handleInput("a");
+      pane.render(100);
+      pane.handleInput("y");
       pane.handleInput("x");
       assert.match(pane.render(100).join("\n"), /Cancel workflow w1 and stop its workers\? y\/n/);
       pane.handleInput("n");
@@ -69,6 +80,33 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
   assert.ok(unsubscribed);
   await openTeamworkPane({ mode: "rpc", ui } as any, source);
   assert.match(notices.at(-1)!, /requires interactive mode/);
+});
+
+test("a parked command longer than the pane is allowed only after its end has been on screen", async () => {
+  initTheme();
+  const command = [...Array.from({ length: 200 }, (_, index) => `echo step ${index + 1}`), "git push --force"].join("\n");
+  const decided: unknown[] = [];
+  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; }, cancel: async () => {} };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        pane.handleInput("a");
+        assert.doesNotMatch(pane.render(100).join("\n"), /git push --force/);
+        pane.handleInput("y");
+        assert.deepEqual(decided, []);
+        assert.match(pane.render(100).join("\n"), /Read the command to its end/);
+        let screen = "";
+        for (let pages = 0; pages < 20 && !/git push --force/.test(screen); pages++) { pane.handleInput(PAGE_DOWN); screen = pane.render(100).join("\n"); }
+        assert.match(screen, /git push --force/);
+        pane.handleInput("y");
+        assert.deepEqual(decided, [[7, true]]);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
 });
 
 test("the pane shows the empty state once every workflow is gone, instead of the last list", async () => {
