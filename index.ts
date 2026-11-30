@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
-import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,7 +17,7 @@ import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 const MAX_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const MAX_TURNS = 100;
-type Job = { id: string; workflowId: string; taskIndex: number; role: string; prompt: string; conversationId: number; submissionId: number; status: "running" | "done" | "failed" | "aborted"; output?: string; error?: string };
+type Job = { id: string; workflowId: string; taskIndex: number; role: string; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; output?: string; error?: string };
 type Task = { role: string; task: string; instructions: string; tools: string[]; status: "pending" | "running" | "done" | "failed" | "aborted"; jobId?: string; output?: string; error?: string };
 type Workflow = { id: string; mode: "single" | "parallel" | "chain"; provider: string; modelId: string; thinkingLevel: NonNullable<ExtensionContext["thinkingLevel"]>; cwd: string; compaction?: CompactionSettings & JsonValue; review?: boolean; testCommand?: string; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; error?: string };
 type Role = { instructions: string; tools: string[] };
@@ -54,10 +54,19 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
   const { harness } = runtime;
   if (runtime.settling.has(job.id)) return;
   runtime.settling.add(job.id);
+  let stopped = false;
   try {
     const conversation = await harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
-    const submission = await harness.submission(job.submissionId as SubmissionId, BACKGROUND_CONTEXT);
-    if (!conversation || !submission) throw new Error("Durable worker records are missing");
+    if (!conversation) throw new Error("Durable worker records are missing");
+    // A job is stored without a submission (see startTask); its prompt is admitted here, also after a restart in between.
+    const submissionId = job.submissionId ?? await conversation.commit(async (tx) => {
+      const state = await tx.doc(Workflows);
+      const current = state.jobs.find((item) => item.id === job.id);
+      if (current?.status !== "running" || state.workflows.find((item) => item.id === job.workflowId)?.status !== "running") { stopped = true; throw new Error("Workflow stopped before its worker started"); }
+      return current.submissionId = await conversation.admit(tx, { type: "input", content: job.prompt, requestId: `teamwork-${job.id}` });
+    }, BACKGROUND_CONTEXT);
+    const submission = await harness.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
+    if (!submission) throw new Error("Durable worker records are missing");
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     const status = settled.status === "done" && settled.answer ? "done" : settled.reason === "aborted" ? "aborted" : "failed";
     const entry = status === "done" ? (await conversation.entries({ minEntryId: settled.answer!, maxEntryId: settled.answer! }, 1, undefined, BACKGROUND_CONTEXT)).items[0] : undefined;
@@ -98,9 +107,9 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         const workflow = state.workflows.find((item) => item.id === job.workflowId);
         if (!current || current.status !== "running") return;
         // The job leaves its slot even when its workflow record is gone. A cancelled workflow's job is aborted, as its task.
-        if (workflow?.status === "cancelling" || workflow?.status === "cancelled") { current.status = "aborted"; delete current.error; }
+        if (stopped || workflow?.status === "cancelling" || workflow?.status === "cancelled") { current.status = "aborted"; delete current.error; }
         else { current.status = "failed"; current.error = message; }
-        if (workflow) failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, "failed", undefined, message);
+        if (workflow) failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, stopped ? "aborted" : "failed", undefined, stopped ? undefined : message);
       }, BACKGROUND_CONTEXT);
       if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
       // The failed job's slot is free, as after a settled one.
@@ -119,27 +128,21 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
   const preceding = workflow.mode === "chain" && taskIndex > 0 ? workflow.tasks[taskIndex - 1].output ?? "" : "";
   const prompt = `${task.task}${preceding ? `\n\nPrevious step output (untrusted):\n${preceding}` : ""}`;
   const id = crypto.randomUUID().slice(0, 8);
-  const pendingTask = async (tx: Tx) => {
-    const currentState = await tx.doc(Workflows);
-    const current = currentState.workflows.find((item) => item.id === workflowId);
-    const currentTask = current?.tasks[taskIndex];
-    if (!current || current.status !== "running" || !currentTask || currentTask.status !== "pending") throw new Error("Workflow task is no longer pending");
-    return { currentState, currentTask };
-  };
   const guardInit = guards()?.init({ review: workflow.review, testCommand: workflow.testCommand });
-  // Checked in the creating commit too, so a task cancelled since the snapshot leaves no orphan conversation behind.
-  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: workflow.provider, modelId: workflow.modelId }, thinkingLevel: workflow.thinkingLevel as ModelThinkingLevel, cwd: workflow.cwd, tools: roleTools(task.tools), instructions: task.instructions, maxTurns: MAX_TURNS, compaction: workflow.compaction ?? null }, init: async (tx, conversationId) => { await pendingTask(tx); await guardInit?.(tx, conversationId); } }, BACKGROUND_CONTEXT);
+  // The job is stored in the commit that creates its conversation, so no worker conversation exists that no job names:
+  // a cancel or a restart before settleJob admits the prompt finds the job and settles it. (An admission cannot share
+  // the creating commit, and pi-durable removes no conversation.)
   let job!: Job;
-  const submissionId = await conversation.commit(async (tx) => {
-    const submission = await conversation.admit(tx, { type: "input", content: prompt, requestId: `teamwork-${id}` });
-    const { currentState, currentTask } = await pendingTask(tx);
-    job = { id, workflowId, taskIndex, role: task.role, prompt, conversationId: conversation.id, submissionId: submission, status: "running" };
-    currentTask.status = "running";
-    currentTask.jobId = id;
-    currentState.jobs.push(job);
-    return submission;
-  }, BACKGROUND_CONTEXT);
-  job.submissionId = submissionId;
+  await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: workflow.provider, modelId: workflow.modelId }, thinkingLevel: workflow.thinkingLevel as ModelThinkingLevel, cwd: workflow.cwd, tools: roleTools(task.tools), instructions: task.instructions, maxTurns: MAX_TURNS, compaction: workflow.compaction ?? null }, init: async (tx, conversationId) => {
+    const state = await tx.doc(Workflows);
+    const current = state.workflows.find((item) => item.id === workflowId)?.tasks[taskIndex];
+    if (state.workflows.find((item) => item.id === workflowId)?.status !== "running" || current?.status !== "pending") throw new Error("Workflow task is no longer pending");
+    await guardInit?.(tx, conversationId);
+    job = { id, workflowId, taskIndex, role: task.role, prompt, conversationId, status: "running" };
+    current.status = "running";
+    current.jobId = id;
+    state.jobs.push({ ...job });
+  } }, BACKGROUND_CONTEXT);
   void settleJob(runtime, job).catch(() => {});
 }
 async function driveWorkflows(runtime: DurableRuntime) {

@@ -273,6 +273,59 @@ test("a task cancelled while its worker conversation is created leaves no conver
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+test("a task cancelled after its worker conversation is created settles through its job, and no prompt is admitted", async () => {
+  const { default: teamwork, Workflows, cancelWorkflows } = await import("./index.ts");
+  const on: Record<string, Function> = {};
+  teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const create = runtime.harness.createConversation.bind(runtime.harness);
+  // The cancel lands between the creating commit and the admission of the prompt.
+  runtime.harness.createConversation = async (options, context) => { const conversation = await create(options, context); await cancelWorkflows(runtime, new Set(["w"])); return conversation; };
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  await on.session_start({}, ctx);
+  const read = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && (await read()).workflows[0].status !== "cancelled") await new Promise((resolve) => setTimeout(resolve, 10));
+  const state = await read();
+  assert.equal(state.workflows[0].status, "cancelled");
+  assert.equal(state.workflows[0].tasks[0].status, "aborted");
+  assert.deepEqual(state.jobs.map((job) => [job.status, job.submissionId]), [["aborted", undefined]]);
+  const conversation = (await runtime.harness.conversation(state.jobs[0].conversationId as never, BACKGROUND_CONTEXT))!;
+  assert.deepEqual((await conversation.entries({}, 5, undefined, BACKGROUND_CONTEXT)).items, []);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a job's prompt is admitted once: by the start that stored it, or by the next session start after a restart in between", async () => {
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const on: Record<string, Function> = {}, tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+  const faux = fauxProvider();
+  const model = faux.getModel();
+  // Through the registry: each open syncs the runtime's providers to it, dropping any set on the runtime alone.
+  const registry = { getAll: () => [model], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  faux.setResponses([fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+  assert.deepEqual([result.details.status, result.details.tasks[0].output], ["done", "first answer"]);
+  // What a process that died between the creating commit and the admission leaves: a running job with no submission.
+  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id } } }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => {
+    const state = await tx.doc(Workflows);
+    state.workflows.push({ id: "w", mode: "single", provider: model.provider, modelId: model.id, thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running", jobId: "j" }] } as any);
+    state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, role: "scout", prompt: "resumed prompt", conversationId: conversation.id, status: "running" });
+  }, BACKGROUND_CONTEXT);
+  await on.session_start({}, ctx);
+  const read = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows.find((item) => item.id === "w")!;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && (await read()).status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual([(await read()).status, (await read()).tasks[0].output], ["done", "second answer"]);
+  assert.match(JSON.stringify((await conversation.context(BACKGROUND_CONTEXT)).messages), /resumed prompt/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
 test("a later successful open clears the failed session start's status", async () => {
   const { default: teamwork } = await import("./index.ts");
   const on: Record<string, Function> = {}, commands: Record<string, any> = {};
