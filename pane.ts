@@ -109,7 +109,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         const border = (text: string) => theme.fg("borderAccent", text);
         const row = (text: string) => `${border("│")} ${truncateToWidth(text, inner, "…", true)} ${border("│")}`;
         const rule = (label = "") => border(`├${label ? `─ ${label} ` : ""}${"─".repeat(Math.max(0, inner + 2 - (label ? visibleWidth(label) + 3 : 0)))}┤`);
-        const title = `Teamwork · ${workflows.filter((workflow) => workflow.active).length} active · ${workflows.length} total${waiting ? ` · ${waiting} awaiting approval` : ""}`;
+        const title = truncateToWidth(`Teamwork · ${workflows.filter((workflow) => workflow.active).length} active · ${workflows.length} total${waiting ? ` · ${waiting} awaiting approval` : ""}`, Math.max(1, inner - 1), "…");
         const top = [border(`╭─ ${theme.fg("accent", title)} ${"─".repeat(Math.max(0, inner - visibleWidth(title) - 1))}╮`)];
         // An empty SelectList says "No matching commands", so an emptied list leaves it out.
         if (workflows.length) top.push(...list.render(inner).map(row));

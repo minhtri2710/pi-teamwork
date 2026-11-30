@@ -271,7 +271,8 @@ function stopStatus(ui?: ExtensionContext["ui"]) {
   ui?.setWidget("pi-teamwork-steps", undefined);
 }
 async function resumeJobs(ctx: ExtensionContext) {
-  if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) return;
+  startError = false;
+  if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { stopStatus(ctx.hasUI ? ctx.ui : undefined); return; }
   const runtime = await openRuntime(ctx);
   const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
   for (const job of state?.jobs.filter((item) => item.status === "running") ?? []) void settleJob(runtime, job).catch(() => {});
