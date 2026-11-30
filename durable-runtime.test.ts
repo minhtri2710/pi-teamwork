@@ -173,16 +173,13 @@ test("roles may list the read-only grep and find tools, which search without a s
   assert.match(await text("grep", { pattern: ".", path: "node_modules" }), /\(truncated; narrow the pattern or path\)$/);
 });
 
-test("a close started while the runtime opens wins: the open waits and reopens, never handing out a closed harness", async () => {
+test("a close started while the runtime opens wins: the opener is refused, never handed a closed harness", async () => {
   const ctx = context(`memory-${crypto.randomUUID()}`);
   const opening = getDurableRuntime(ctx, "pi-teamwork-race");
   const closed = closeDurableRuntime(ctx, "pi-teamwork-race");
-  const runtime = await opening;
   await closed;
-  // The handed-out runtime is live: a commit works on it.
-  await runtime.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 1; }, BACKGROUND_CONTEXT);
-  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-race"), true);
-  await closeDurableRuntime(ctx, "pi-teamwork-race");
+  await assert.rejects(opening, /closed while opening/);
+  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-race"), false);
 });
 
 test("the status bar follows a fresh session, and reopening its runtime publishes no new registry", async () => {
@@ -323,4 +320,22 @@ test("after a reload only the newest module instance starts workers and watches 
   assert.notEqual(await taskStatus(), "pending");
   await closeDurableRuntime(ctx, "pi-teamwork");
   register(older);
+});
+
+test("a lock left by a Pi that exited is reclaimed", async () => {
+  const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "pi-teamwork-lock-"));
+  const ctx = { ...context("disk"), sessionManager: { getSessionId: () => "disk", getSessionDir: () => dir } };
+  try {
+    await getDurableRuntime(ctx, "pi-teamwork-test");
+    await closeDurableRuntime(ctx, "pi-teamwork-test");
+    const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
+    await writeFile(join(dir, `${sqlite}.lock`), String(spawnSync(process.execPath, ["-e", ""]).pid!));
+    await getDurableRuntime(ctx, "pi-teamwork-test");
+    await closeDurableRuntime(ctx, "pi-teamwork-test");
+    assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".lock")), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

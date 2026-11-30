@@ -41,7 +41,10 @@ const INSTANCE = Symbol.for("pi-teamwork.instance");
 const instance = {};
 let retired = false;
 const isCurrent = () => !retired && (globalThis as Record<symbol, unknown>)[INSTANCE] === instance;
-const drive = (runtime: DurableRuntime) => runtime.requestDrive?.() ?? Promise.resolve();
+// Teamwork's drive scheduling rides on the runtime object but is teamwork's own concern, so the shared DurableRuntime
+// type does not carry it; the members stay optional, so a plain DurableRuntime remains assignable.
+type DrivableRuntime = DurableRuntime & { drive?: Promise<void>; requestDrive?: () => Promise<void> };
+const drive = (runtime: DrivableRuntime) => runtime.requestDrive?.() ?? Promise.resolve();
 
 function roleTools(names: string[]) {
   if (names.some((name) => !toolsByName.has(name))) throw new Error(`Role tools must be selected from ${[...toolsByName.keys()].join(", ")}`);
@@ -168,7 +171,7 @@ async function driveWorkflows(runtime: DurableRuntime) {
     }
   }
 }
-function requestDrive(runtime: DurableRuntime): Promise<void> {
+function requestDrive(runtime: DrivableRuntime): Promise<void> {
   const next = (runtime.drive ?? Promise.resolve()).catch(() => {}).then(() => driveWorkflows(runtime));
   runtime.drive = next;
   void next.finally(() => { if (runtime.drive === next) runtime.drive = undefined; }).catch(() => {});
@@ -209,7 +212,7 @@ type ParkedCall = { taskId: number; conversationId: number; command: string; rea
 type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; init(config: { review?: boolean; testCommand?: string }): ((tx: any, id: any) => Promise<void>) | undefined; opened(host: string, harness: unknown, signals: typeof defineSignal): void; closed(host: string): void; pending(host: string): readonly ParkedCall[]; subscribe(host: string, listener: () => void): () => void; decide(host: string, taskId: number, allow: boolean, note?: string): Promise<string>; watch(host: string): () => void };
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 async function openRuntime(ctx: ExtensionContext) {
-  const runtime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
+  const runtime: DrivableRuntime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
   guards()?.opened("teamwork", runtime.harness, defineSignal);
   if (!isCurrent()) return runtime;
   runtime.requestDrive = () => isCurrent() ? requestDrive(runtime) : Promise.resolve();
