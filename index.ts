@@ -248,7 +248,8 @@ async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) 
     const running = state.jobs.filter((job) => job.status === "running");
     const waiting = running.reduce((count, job) => count + (parked.get(job.conversationId)?.length ?? 0), 0);
     const queued = state.workflows.some((workflow) => workflow.status === "running" && workflow.tasks.some((task) => task.status === "pending"));
-    ui.setStatus("pi-teamwork", running.length || queued ? `teamwork: ${queueLine(state)}${waiting ? ` · ${waiting} awaiting approval` : ""}` : undefined);
+    // Short, with the approval count first: the footer joins every extension's status and cuts the line at the width.
+    ui.setStatus("pi-teamwork", running.length || queued ? `teamwork ${[waiting ? `${waiting} approval` : "", `${running.length} running`, queued ? "queued" : ""].filter(Boolean).join(" · ")} · /teamwork` : undefined);
     const jobOf = (workflowId: string, index: number) => running.find((job) => job.workflowId === workflowId && job.taskIndex === index);
     const steps = checklist(state.workflows, (workflowId, index) => { const job = jobOf(workflowId, index); return !!job && parked.has(job.conversationId); });
     const shown = steps.map((line) => replaceControlCharacters(line));

@@ -201,7 +201,7 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   const workflow = { id: "w1", mode: "single", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running" }], status: "running" } as any;
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.match(status.at(-1) ?? "", /^teamwork: /);
+  assert.equal(status.at(-1), "teamwork 1 running · /teamwork");
   assert.deepEqual(widgets.at(-1)?.().render(80), ["w1 · single · 0/1 done", "  ● scout: t"]);
   const { visibleWidth } = await import("@earendil-works/pi-tui");
   assert.ok(widgets.at(-1)!().render(12).every((line) => visibleWidth(line) <= 12), "a line never wraps");
