@@ -495,5 +495,5 @@ export default function (pi: ExtensionAPI) {
     } else pi.sendUserMessage(`Use the teamwork_workflow tool to handle this request with one-level task delegation: ${input}`, { deliverAs: "followUp" });
   } });
   pi.on("session_start", (_event, ctx) => { void resumeJobs(ctx).catch((error) => { startError = true; ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error)); }); });
-  pi.on("session_shutdown", async (event: any, ctx) => { retired = true; stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
+  pi.on("session_shutdown", async (event, ctx) => { retired = true; stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); } });
 }
