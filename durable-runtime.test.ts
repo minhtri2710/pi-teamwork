@@ -114,7 +114,7 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { describeWorkflow } = await import("./index.ts");
+  const { describeWorkflow, groupParked } = await import("./index.ts");
   const repo = await mkdtemp(join(tmpdir(), "teamwork-"));
   try {
     execFileSync("git", ["init", "-q", repo]);
@@ -124,9 +124,11 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
     const task = (status: string, jobId?: string) => ({ role: "worker", task: "t", instructions: "i", tools: [], status, ...(jobId ? { jobId } : {}) });
     const workflow = { id: "w", mode: "parallel", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: repo, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
     const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, role: "worker", prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
-    const text = await describeWorkflow(runtime, workflow, state, new Map([[99, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]]));
+    // One worker parks two parallel calls; both are listed, oldest first.
+    const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
+    const text = await describeWorkflow(runtime, workflow, state, parked);
     assert.match(text, /worker \[awaiting approval\]/);
-    assert.match(text, /guards-approve teamwork:12/);
+    assert.match(text, /teamwork:12 waits: rm -rf build[^\n]*\n[^\n]*teamwork:14 waits: git push/);
     assert.match(text, /1 running, 0 queued/);
     assert.match(text, /: 1 uncommitted file\b/);
     await closeDurableRuntime(ctx, "pi-teamwork-test");

@@ -246,7 +246,7 @@ async function trackStatus(ui: ExtensionContext["ui"], runtime: DurableRuntime) 
     if (own.stopped) return;
     const state = watch.value, parked = parkedByConversation();
     const running = state.jobs.filter((job) => job.status === "running");
-    const waiting = running.filter((job) => parked.has(job.conversationId)).length;
+    const waiting = running.reduce((count, job) => count + (parked.get(job.conversationId)?.length ?? 0), 0);
     const queued = state.workflows.some((workflow) => workflow.status === "running" && workflow.tasks.some((task) => task.status === "pending"));
     ui.setStatus("pi-teamwork", running.length || queued ? `teamwork: ${queueLine(state)}${waiting ? ` · ${waiting} awaiting approval` : ""}` : undefined);
     const jobOf = (workflowId: string, index: number) => running.find((job) => job.workflowId === workflowId && job.taskIndex === index);
@@ -282,7 +282,13 @@ function workerCompaction(pi: ExtensionAPI) {
 }
 const run = promisify(execFile);
 const preview = (text: string, max = 160) => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat; };
-const parkedByConversation = () => new Map((guards()?.pending("teamwork") ?? []).map((call) => [call.conversationId, call]));
+/** Each worker's parked calls, oldest first: a worker with parallel tool calls can park several at once. */
+export function groupParked(calls: readonly ParkedCall[]) {
+  const grouped = new Map<number, ParkedCall[]>();
+  for (const call of [...calls].sort((a, b) => a.taskId - b.taskId)) grouped.set(call.conversationId, [...(grouped.get(call.conversationId) ?? []), call]);
+  return grouped;
+}
+const parkedByConversation = () => groupParked(guards()?.pending("teamwork") ?? []);
 /** Calls `listener` whenever the guards' parked calls for teamwork change; a no-op without pi-guards. */
 const onParkedChange = (listener: () => void) => guards()?.subscribe("teamwork", listener) ?? (() => {});
 const queueLine = (state: Readonly<WorkflowsState>) => {
@@ -304,13 +310,14 @@ export async function uncommittedWork(cwd: string): Promise<string[]> {
 }
 
 /** What a workflow's tasks are doing: status, a parked approval, the last tool call and when the worker last wrote. */
-export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, ParkedCall>) {
+export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>) {
   const lines = [`Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.error ? ` · ${workflow.error}` : ""} · ${queueLine(state)}`];
   for (const [index, task] of workflow.tasks.entries()) {
     const job = state.jobs.find((item) => item.id === task.jobId);
-    const approval = job && task.status === "running" ? parked.get(job.conversationId) : undefined;
-    lines.push(`${index + 1}. ${task.role} [${approval ? "awaiting approval" : task.status}]${job ? ` job ${job.id}` : ""}${task.error ? ` · ${task.error}` : ""}`);
-    if (approval) lines.push(`   waits for /guards-approve teamwork:${approval.taskId} or /guards-deny teamwork:${approval.taskId} (${approval.reason}): ${preview(approval.command)}`);
+    const approvals = job && task.status === "running" ? parked.get(job.conversationId) ?? [] : [];
+    lines.push(`${index + 1}. ${task.role} [${approvals.length ? "awaiting approval" : task.status}]${job ? ` job ${job.id}` : ""}${task.error ? ` · ${task.error}` : ""}`);
+    // The command first, so a narrow pane cuts the commands' names rather than what waits.
+    for (const approval of approvals) lines.push(`   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · /guards-approve or /guards-deny teamwork:${approval.taskId}`);
     if (!job || task.status !== "running") continue;
     const conversation = await runtime.harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
     const recent = conversation ? (await conversation.entries({}, 20, undefined, BACKGROUND_CONTEXT)).items : [];
@@ -352,7 +359,7 @@ function paneSource(runtime: DurableRuntime) {
         id: workflow.id,
         active: isActive(workflow),
         title: `${workflow.id} ${workflow.mode} ${workflow.status} · ${workflow.tasks.map((task) => task.role).join(", ")}`,
-        parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); const call = job && task.status === "running" ? parked.get(job.conversationId) : undefined; return call ? [{ taskId: call.taskId, command: call.command }] : []; }),
+        parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
       }));
     },
     subscribe: (listener: () => void) => {
@@ -394,8 +401,8 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
       const workflow = state.workflows.find((item) => item.id === id);
       if (!workflow) return finish(new Error("Workflow record disappeared"));
       const tasks = workflow.tasks.map((task, index) => {
-        const approval = task.status === "running" ? parked.get(state.jobs.find((job) => job.id === task.jobId)?.conversationId ?? -1) : undefined;
-        return approval ? `${index + 1}. ${task.role} awaiting approval: /guards-approve teamwork:${approval.taskId} (${approval.reason}): ${preview(approval.command, 100)}` : `${index + 1}. ${task.role} ${task.status}`;
+        const approvals = task.status === "running" ? parked.get(state.jobs.find((job) => job.id === task.jobId)?.conversationId ?? -1) ?? [] : [];
+        return approvals.length ? [`${index + 1}. ${task.role} awaiting approval:`, ...approvals.map((approval) => `   /guards-approve teamwork:${approval.taskId} (${approval.reason}): ${preview(approval.command, 100)}`)].join("\n") : `${index + 1}. ${task.role} ${task.status}`;
       });
       const progress = `${workflow.status}\n${tasks.join("\n")}`;
       if (progress !== last) { last = progress; onUpdate?.({ content: [{ type: "text", text: `Teamwork ${id}: ${workflow.status} · ${queueLine(state)}\n${tasks.join("\n")}` }], details: workflow }); }
