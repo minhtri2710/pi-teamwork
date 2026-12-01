@@ -324,7 +324,7 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     for (const approval of approvals) lines.push(`   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · /guards-approve or /guards-deny teamwork:${approval.taskId}`);
     if (!job || task.status !== "running") continue;
     const conversation = await runtime.harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
-    const recent = conversation ? (await conversation.entries({}, 20, undefined, BACKGROUND_CONTEXT)).items : [];
+    const recent = conversation ? (await conversation.entries({ order: "descending" }, 20, undefined, BACKGROUND_CONTEXT)).items : [];
     const stamped = recent.flatMap((entry) => entry.model ?? []).find((message) => typeof (message as { timestamp?: unknown }).timestamp === "number") as { timestamp: number } | undefined;
     const call = recent.flatMap((entry) => entry.model ?? []).flatMap((message) => message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall").reverse() : []).at(0);
     if (stamped) lines.push(`   last activity ${Math.round((Date.now() - stamped.timestamp) / 1000)}s ago`);
