@@ -433,6 +433,8 @@ test("parallel writers get worktrees beside the repository, read-only roles keep
   assert.deepEqual(workflow.tasks.map((task) => task.cwd), [undefined, join(base, `repo.teamwork-worktrees`, `${workflow.id}-1`), join(base, `repo.teamwork-worktrees`, `${workflow.id}-2`), undefined]);
   assert.deepEqual(workflow.tasks.map((task) => task.branch), [undefined, `teamwork/${workflow.id}-1`, `teamwork/${workflow.id}-2`, undefined]);
   assert.ok(workflow.tasks.every((task) => !task.cwd || exists(task.cwd)));
+  // A worker is told it is on a branch and must commit there; one in the shared directory is not.
+  assert.deepEqual(workflow.tasks.map((task) => task.instructions.includes(`worktree on branch ${task.branch}`)), [false, true, true, false]);
   // Over the slot limit (called directly, past the schema) the commit is refused, and the worktrees made for it go.
   const before = git("worktree", "list").split("\n").length;
   await assert.rejects(run(Array.from({ length: 9 }, () => ({ role: "worker", task: "x" }))), /active teamwork task slots/);
@@ -451,6 +453,32 @@ async function fauxSession() {
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
   return { tools, on, sent, faux, ctx, Workflows, fauxAssistantMessage, workflows: async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))! };
 }
+
+test("an async workflow whose task cannot start is reported once, without another task to settle", async () => {
+  const { tools, on, sent, ctx, workflows } = await fauxSession();
+  await tools.teamwork_define_role.execute("id", { name: "r1", instructions: "i" }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  runtime.harness.createConversation = async () => { throw new Error("no conversation"); };
+  const started = await tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "r1", task: "t" }] }, undefined, undefined, ctx);
+  const id = started.details.workflowId as string;
+  const deadline = Date.now() + 5000;
+  while (sent.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1, "the failure follow-up is sent without any job settling");
+  assert.match(sent[0].message.content, new RegExp(`${id}[\\s\\S]*failed[\\s\\S]*no conversation`));
+  assert.equal((await workflows()).workflows.find((item) => item.id === id)!.notified, true);
+  await on.session_shutdown({ reason: "quit" }, ctx);
+});
+
+test("a shutdown that runs while the worker MCP servers connect leaves no runtime and no holder behind", async () => {
+  const { tools, on, ctx } = await fauxSession();
+  const opening = tools.teamwork_define_role.execute("id", { name: "r2", instructions: "i" }, undefined, undefined, ctx);
+  const closed = assert.rejects(opening, /runtime closed/);
+  await on.session_shutdown({ reason: "quit" }, ctx);
+  await closed;
+  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false);
+  // Other tests in this file leave their own holders; only this session's must be gone.
+  assert.equal([...(globalThis as any)[Symbol.for("pi-worker-mcp")]?.holders ?? []].includes(`pi-teamwork:${ctx.sessionManager.getSessionId()}`), false);
+});
 
 test("a chain step is told every earlier output, and teamwork_send continues a finished worker's own conversation", async () => {
   const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();

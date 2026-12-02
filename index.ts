@@ -230,6 +230,8 @@ async function driveWorkflows(runtime: DurableRuntime) {
         failed = settleWorkflowTask(workflow, selected!.index, "failed", undefined, message);
       }, BACKGROUND_CONTEXT);
       if (failed) void abortWorkflowJobs(runtime, selected.workflow.id).catch(() => {});
+      // As settleJob does: an async workflow that ends here has no running task left to deliver its result.
+      afterSettle?.(runtime);
     }
   }
 }
@@ -278,9 +280,13 @@ export type GuardsHost = { version: 1; extensions(host: string): readonly Extens
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 /** This session's claim on the process-wide worker MCP connections and code mode sandbox, which pi-swarm shares. */
 const holder = (ctx: ExtensionContext) => `pi-teamwork:${ctx.sessionManager.getSessionId()}`;
+/** Sessions that ended (not a reload): a runtime open that was connecting the worker MCP servers meanwhile must not bring theirs back. */
+const ended = new Set<string>();
 async function openRuntime(ctx: ExtensionContext) {
   holdWorkerMcp(holder(ctx)); holdWorkerCodemode(holder(ctx));
-  const runtime: DrivableRuntime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...(await workerMcp()).extensions, workerCodemode(), ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
+  const mcp = (await workerMcp()).extensions;
+  if (ended.has(ctx.sessionManager.getSessionId())) { await releaseWorkerMcp(holder(ctx)); await releaseWorkerCodemode(holder(ctx)); throw new Error("Durable teamwork runtime closed"); }
+  const runtime: DrivableRuntime = await getDurableRuntime(ctx, "pi-teamwork", [CodingTools, SearchTools, ...mcp, workerCodemode(), ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
   guards()?.opened("teamwork", runtime.harness, defineSignal);
   if (!isCurrent()) return runtime;
   runtime.requestDrive = () => isCurrent() ? requestDrive(runtime) : Promise.resolve();
@@ -589,6 +595,7 @@ export default function (pi: ExtensionAPI) {
           trees.push(tree);
           tasks[index].cwd = tree.cwd;
           tasks[index].branch = tree.branch;
+          tasks[index].instructions += `\n\nYour working directory is an isolated git worktree on branch ${tree.branch}. Commit your changes there; the parent merges them.`;
         }
       } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
       const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running" };
@@ -647,6 +654,6 @@ export default function (pi: ExtensionAPI) {
   } });
   pi.on("agent_start", () => { busy = true; });
   pi.on("agent_settled", async (_event, ctx) => { busy = false; if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(await openRuntime(ctx)); });
-  pi.on("session_start", (_event, ctx) => { void resumeJobs(ctx).then(async () => { if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(await openRuntime(ctx)); }).catch((error) => { startError = true; ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error)); }); });
-  pi.on("session_shutdown", async (event, ctx) => { retired = true; afterSettle = undefined; stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); await releaseWorkerMcp(holder(ctx)); await releaseWorkerCodemode(holder(ctx)); } });
+  pi.on("session_start", (_event, ctx) => { ended.delete(ctx.sessionManager.getSessionId()); void resumeJobs(ctx).then(async () => { if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(await openRuntime(ctx)); }).catch((error) => { startError = true; ctx.ui.setStatus("pi-teamwork", error instanceof Error ? error.message : String(error)); }); });
+  pi.on("session_shutdown", async (event, ctx) => { retired = true; afterSettle = undefined; stopStatus(ctx.hasUI ? ctx.ui : undefined); if (event.reason !== "reload") { ended.add(ctx.sessionManager.getSessionId()); guards()?.closed("teamwork"); await closeDurableRuntime(ctx, "pi-teamwork"); await releaseWorkerMcp(holder(ctx)); await releaseWorkerCodemode(holder(ctx)); } });
 }
