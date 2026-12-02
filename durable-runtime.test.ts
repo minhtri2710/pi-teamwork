@@ -502,6 +502,19 @@ test("a chain step is told every earlier output, and teamwork_send continues a f
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+test("worker text shown to the terminal loses its escape sequences but keeps its lines, in the result and the transcript", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  faux.setResponses([fauxAssistantMessage("first line\n\u001b[31msecond line\u0007\nthird line")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+  assert.match(result.content[0].text, /first line\n \[31msecond line \nthird line/);
+  assert.doesNotMatch(result.content[0].text, /[\u001b\u0007]/);
+  const job = /job (\w+)/.exec(result.content[0].text)![1];
+  const transcript = (await tools.teamwork_transcript.execute("id", { jobId: job }, undefined, undefined, ctx)).content[0].text;
+  assert.match(transcript, /first line\n \[31msecond line \nthird line/);
+  assert.doesNotMatch(transcript, /[\u001b\u0007]/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
 test("an async workflow returns at once and its result is sent once, when Pi is idle", async () => {
   const { tools, on, sent, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
   faux.setResponses([fauxAssistantMessage("background answer")]);
