@@ -13,7 +13,7 @@ test("the published pi-guards host provides every member teamwork's copy of the 
   let guards: any;
   try { guards = (await import("../pi-guards/index.ts")).default; }
   catch { t.skip("pi-guards is not a sibling of this checkout"); return; }
-  guards({ on: () => {}, registerCommand: () => {}, registerMessageRenderer: () => {} });
+  guards({ on: () => {}, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} });
   const host = (globalThis as Record<symbol, Record<string, unknown>>)[Symbol.for("pi-guards.host")];
   assert.equal(conformance, true);
   for (const member of ["version", "extensions", "init", "opened", "closed", "pending", "subscribe", "decide", "watch"]) assert.ok(member in host, member);
