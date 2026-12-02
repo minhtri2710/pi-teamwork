@@ -32,7 +32,7 @@ function selectedServers(errors: string[]) {
   if (!Array.isArray(listed) || listed.some((name) => typeof name !== "string")) { errors.push(`${WORKER_MCP_FILE}: servers must be a list of server names`); return []; }
   const defined = (readJson(join(getAgentDir(), "mcp.json")) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
   const chosen: { name: string; kind: "stdio" | "http"; config: any }[] = [];
-  for (const name of listed as string[]) {
+  for (const name of new Set(listed as string[])) {
     const checked = validateMcpServerConfig(name, defined[name]);
     if (checked.kind === "invalid") errors.push(defined[name] === undefined ? `${name}: not defined in mcp.json` : checked.error);
     else if (checked.config.enabled !== false) chosen.push({ name, kind: checked.kind, config: checked.config });
@@ -48,8 +48,9 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
   const client = new McpClient({ name: "pi-workers", version: "1.0.0", ...(config.timeout ? { requestTimeoutMs: config.timeout * 1000 } : {}) });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([client.connect(transport), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); })]);
-    return { client, tools: await client.listTools() };
+    // The listing is part of connecting: a server that initializes and then stalls on tools/list would otherwise hold every caller.
+    const tools = await Promise.race([client.connect(transport).then(() => client.listTools()), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); })]);
+    return { client, tools };
   } catch (error) {
     await client.close().catch(() => {}); await transport.close().catch(() => {});
     // Pi's own sign-in serves workers: a server not signed in there is signed in with Pi's command, never by a worker.
