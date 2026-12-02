@@ -11,7 +11,7 @@ function context(sessionId: string) {
   return {
     cwd: process.cwd(),
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" },
-    modelRegistry: { getAll: () => [], getProvider: () => undefined },
+    modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" },
   } as any;
 }
 
@@ -34,7 +34,7 @@ test("waitForWorkflow resolves on the committed change, and stops on abort", asy
   const { Workflows, waitForWorkflow } = await import("./index.ts");
   const ctx = context(`memory-${crypto.randomUUID()}`);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
-  const workflow = { id: "w1", mode: "single", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running" }], status: "running" } as any;
+  const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
   await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push(workflow); }, BACKGROUND_CONTEXT);
   const updates: string[] = [];
   const done = waitForWorkflow(runtime, "w1", undefined, (event) => updates.push(event.details.status));
@@ -97,8 +97,8 @@ test("cancel aborts every job at once, so a long tool call holds no other worker
   const job = (id: string, conversationId: number, submissionId: number, taskIndex: number) => ({ id, workflowId: "w", taskIndex, role: "worker", prompt: "go", conversationId, submissionId, status: "running" });
   await runtime.harness.commit(async (tx) => {
     const state = await tx.doc(Workflows);
-    state.workflows.push({ id: "w", mode: "parallel", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", status: "running",
-      tasks: [0, 1].map(() => ({ role: "worker", task: "go", instructions: "i", tools: [], status: "running" })) } as any);
+    state.workflows.push({ id: "w", mode: "parallel", cwd: "/", status: "running",
+      tasks: [0, 1].map(() => ({ role: "worker", task: "go", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status: "running" })) } as any);
     state.jobs.push(job("a", slow.id, slowSub.id, 0) as any, job("b", other.id, otherSub.id, 1) as any);
   }, BACKGROUND_CONTEXT);
   const cancelled = cancelWorkflows(runtime);
@@ -121,8 +121,8 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
     await writeFile(join(repo, "a.txt"), "partial");
     const ctx = context(`memory-${crypto.randomUUID()}`);
     const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
-    const task = (status: string, jobId?: string) => ({ role: "worker", task: "t", instructions: "i", tools: [], status, ...(jobId ? { jobId } : {}) });
-    const workflow = { id: "w", mode: "parallel", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: repo, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
+    const task = (status: string, jobId?: string) => ({ role: "worker", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status, ...(jobId ? { jobId } : {}) });
+    const workflow = { id: "w", mode: "parallel", cwd: repo, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
     const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, role: "worker", prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
     // One worker parks two parallel calls; both are listed, oldest first.
     const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
@@ -198,7 +198,7 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   await commands.teamwork.handler("status", ctx);
   assert.equal(published, 0);
   unsubscribe();
-  const workflow = { id: "w1", mode: "single", provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running" }], status: "running" } as any;
+  const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(status.at(-1), "teamwork 1 running · /teamwork");
@@ -218,14 +218,14 @@ test("a job whose worker records are gone frees its slot, so a queued task start
   teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   // Every slot holds a job whose conversation is missing; a fifth task waits behind them.
-  const task = (status: string) => ({ role: "scout", task: "t", instructions: "i", tools: ["read"], status });
+  const task = (status: string) => ({ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status });
   await runtime.harness.commit(async (tx) => {
     const state = await tx.doc(Workflows);
     for (let index = 0; index < 4; index++) {
-      state.workflows.push({ id: `w${index}`, mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ ...task("running"), jobId: `j${index}` }] } as any);
+      state.workflows.push({ id: `w${index}`, mode: "single", cwd: "/", status: "running", tasks: [{ ...task("running"), jobId: `j${index}` }] } as any);
       state.jobs.push({ id: `j${index}`, workflowId: `w${index}`, taskIndex: 0, role: "scout", prompt: "t", conversationId: 9000 + index, submissionId: 9000 + index, status: "running" } as any);
     }
-    state.workflows.push({ id: "queued", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [task("pending")] } as any);
+    state.workflows.push({ id: "queued", mode: "single", cwd: "/", status: "running", tasks: [task("pending")] } as any);
   }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
   const deadline = Date.now() + 3000;
@@ -265,7 +265,7 @@ test("a task cancelled while its worker conversation is created leaves no conver
     try { const conversation = await create(options, context); created.push(conversation.id); return conversation; }
     finally { settled(); }
   };
-  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
   await done;
   assert.deepEqual(created, []);
@@ -284,7 +284,7 @@ test("a task cancelled after its worker conversation is created settles through 
   const create = runtime.harness.createConversation.bind(runtime.harness);
   // The cancel lands between the creating commit and the admission of the prompt.
   runtime.harness.createConversation = async (options, context) => { const conversation = await create(options, context); await cancelWorkflows(runtime, new Set(["w"])); return conversation; };
-  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
   const read = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   const deadline = Date.now() + 5000;
@@ -306,7 +306,7 @@ test("a job's prompt is admitted once: by the start that stored it, or by the ne
   const faux = fauxProvider();
   const model = faux.getModel();
   // Through the registry: each open syncs the runtime's providers to it, dropping any set on the runtime alone.
-  const registry = { getAll: () => [model], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   faux.setResponses([fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")]);
@@ -316,7 +316,7 @@ test("a job's prompt is admitted once: by the start that stored it, or by the ne
   const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id } } }, BACKGROUND_CONTEXT);
   await runtime.harness.commit(async (tx) => {
     const state = await tx.doc(Workflows);
-    state.workflows.push({ id: "w", mode: "single", provider: model.provider, modelId: model.id, thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "running", jobId: "j" }] } as any);
+    state.workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", provider: model.provider, modelId: model.id, thinkingLevel: "off", tools: ["read"], status: "running", jobId: "j" }] } as any);
     state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, role: "scout", prompt: "resumed prompt", conversationId: conversation.id, status: "running" });
   }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
@@ -363,7 +363,7 @@ test("after a reload only the newest module instance starts workers and watches 
   const status: (string | undefined)[] = [];
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: () => {} } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
-  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", provider: "p", modelId: "m", thinkingLevel: "off", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
   const taskStatus = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.workflows[0].tasks[0].status;
   await old.on.session_start({}, ctx);
   await old.commands.teamwork.handler("status", ctx);
@@ -393,4 +393,192 @@ test("a lock left by a Pi that exited is reclaimed", async () => {
     await closeDurableRuntime(ctx, "pi-teamwork-test");
     assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".lock")), []);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a task's model is checked before the workflow is stored, and the role's and task's choices reach the task", async () => {
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  const run = (tasks: object[]) => tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, tasks }, AbortSignal.abort(), undefined, ctx);
+  await tools.teamwork_define_role.execute("id", { name: "cheap", instructions: "do", tools: ["read"], model: "faux/small", thinking: "low" }, undefined, undefined, ctx);
+  await assert.rejects(tools.teamwork_define_role.execute("id", { name: "bad", instructions: "do", model: "nokey/x" }, undefined, undefined, ctx), /unauthenticated/);
+  await assert.rejects(run([{ role: "scout", task: "t", model: "nokey/x" }]), /Model is unknown or unauthenticated: nokey\/x/);
+  await assert.rejects(run([{ role: "scout", task: "t", model: "nomodel" }]), /Model is unknown or unauthenticated: nomodel/);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  assert.deepEqual((await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.workflows ?? [], [], "nothing is stored for a refused model");
+  await assert.rejects(run([{ role: "cheap", task: "a" }, { role: "cheap", task: "b", model: "faux/big", thinking: "high" }, { role: "scout", task: "c" }]), /continues in the background/);
+  const stored = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0].tasks.map((task) => `${task.provider}/${task.modelId}:${task.thinkingLevel}`);
+  assert.deepEqual(stored, ["faux/small:low", "faux/big:high", "faux/m:medium"]);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("parallel writers get worktrees beside the repository, read-only roles keep the working directory, and a failure removes them", async () => {
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, existsSync: exists } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, basename } = await import("node:path");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "teamwork-wt-"))), repo = join(base, "repo");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString();
+  execFileSync("git", ["init", "-q", repo]);
+  git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "chore: init");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  const run = (tasks: object[]) => tools.teamwork_workflow.execute("id", { mode: "parallel", tasks }, AbortSignal.abort(), undefined, ctx);
+  await assert.rejects(run([{ role: "scout", task: "s" }, { role: "worker", task: "a" }, { role: "worker", task: "b" }, { role: "reviewer", task: "r" }]), /continues in the background/);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const workflow = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0];
+  assert.deepEqual(workflow.tasks.map((task) => task.cwd), [undefined, join(base, `repo.teamwork-worktrees`, `${workflow.id}-1`), join(base, `repo.teamwork-worktrees`, `${workflow.id}-2`), undefined]);
+  assert.deepEqual(workflow.tasks.map((task) => task.branch), [undefined, `teamwork/${workflow.id}-1`, `teamwork/${workflow.id}-2`, undefined]);
+  assert.ok(workflow.tasks.every((task) => !task.cwd || exists(task.cwd)));
+  // Over the slot limit (called directly, past the schema) the commit is refused, and the worktrees made for it go.
+  const before = git("worktree", "list").split("\n").length;
+  await assert.rejects(run(Array.from({ length: 9 }, () => ({ role: "worker", task: "x" }))), /active teamwork task slots/);
+  assert.equal(git("worktree", "list").split("\n").length, before);
+  assert.equal(basename(join(base, "repo.teamwork-worktrees")), "repo.teamwork-worktrees");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+async function fauxSession() {
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+  const faux = fauxProvider(), model = faux.getModel();
+  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
+  return { tools, on, sent, faux, ctx, Workflows, fauxAssistantMessage, workflows: async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))! };
+}
+
+test("a chain step is told every earlier output, and teamwork_send continues a finished worker's own conversation", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  const prompts: string[] = [];
+  faux.setResponses([fauxAssistantMessage("scout found X"), fauxAssistantMessage("worker did Y"), (context: any) => { prompts.push(JSON.stringify(context.messages)); return fauxAssistantMessage("review ok"); }, (context: any) => { prompts.push(JSON.stringify(context.messages)); return fauxAssistantMessage("it was Y"); }] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "chain", tasks: [{ role: "scout", task: "look" }, { role: "worker", task: "do" }, { role: "reviewer", task: "check" }] }, undefined, undefined, ctx);
+  assert.equal(result.details.status, "done");
+  assert.match(prompts[0], /scout found X/, "the reviewer sees the scout's output, not only the worker's");
+  assert.match(prompts[0], /worker did Y/);
+  assert.match(result.content[0].text, /### 3\. reviewer \[done\] job \w+/);
+  const reviewerJob = /### 3\. reviewer \[done\] job (\w+)/.exec(result.content[0].text)![1];
+  const second = await tools.teamwork_send.execute("id", { jobId: reviewerJob, message: "what did the worker do?" }, undefined, undefined, ctx);
+  assert.equal(second.details.tasks[0].output, "it was Y");
+  assert.match(prompts[1], /check/, "the follow-up runs in the same conversation, with its history");
+  assert.match(prompts[1], /what did the worker do\?/);
+  const transcript = await tools.teamwork_transcript.execute("id", { jobId: reviewerJob }, undefined, undefined, ctx);
+  assert.match(transcript.content[0].text, /review ok[\s\S]*what did the worker do\?[\s\S]*it was Y/);
+  const page = await tools.teamwork_transcript.execute("id", { jobId: reviewerJob, limit: 1 }, undefined, undefined, ctx);
+  assert.match(page.content[0].text, /it was Y[\s\S]*beforeEntryId=\d+/);
+  await assert.rejects(tools.teamwork_send.execute("id", { jobId: "nojob", message: "x" }, undefined, undefined, ctx), /Unknown job/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("an async workflow returns at once and its result is sent once, when Pi is idle", async () => {
+  const { tools, on, sent, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  faux.setResponses([fauxAssistantMessage("background answer")]);
+  await on.agent_start({}, ctx);
+  const started = await tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+  assert.deepEqual([started.details.status, started.details.async], ["running", true]);
+  const id = started.details.workflowId as string;
+  while ((await workflows()).workflows.find((item) => item.id === id)!.status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(sent.length, 0, "nothing is sent while the agent runs");
+  await on.agent_settled({}, ctx);
+  await on.agent_settled({}, ctx);
+  assert.equal(sent.length, 1, "sent once, however often Pi settles");
+  assert.match(sent[0].message.content, new RegExp(`${id}[\\s\\S]*background answer`));
+  assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: true });
+  assert.equal((await workflows()).workflows.find((item) => item.id === id)!.notified, true);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a follow-up is refused while another message runs in the worker's conversation", async () => {
+  const { tools, faux, ctx, workflows, Workflows, fauxAssistantMessage } = await fauxSession();
+  faux.setResponses([fauxAssistantMessage("first")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+  const job = /job (\w+)/.exec(result.content[0].text)![1];
+  const conversationId = (await workflows()).jobs.find((item) => item.id === job)!.conversationId;
+  // A second job running in the same conversation, as a send that got in first would leave it.
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).jobs.push({ id: "other", workflowId: "elsewhere", taskIndex: 0, role: "scout", prompt: "p", conversationId, status: "running" } as any); }, BACKGROUND_CONTEXT);
+  const before = (await workflows()).workflows.length;
+  await assert.rejects(tools.teamwork_send.execute("id", { jobId: job, message: "again" }, undefined, undefined, ctx), /still running another message/);
+  assert.equal((await workflows()).workflows.length, before, "the refused follow-up stored no workflow");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("an async workflow that did not finish reports a stopped worker's uncommitted files, as a waiting one does", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { on, sent, ctx, Workflows } = await fauxSession();
+  const repo = await mkdtemp(join(tmpdir(), "teamwork-async-"));
+  try {
+    execFileSync("git", ["init", "-q", repo]);
+    await writeFile(join(repo, "partial.txt"), "x");
+    const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+    await runtime.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).workflows.push({ id: "cancelled1", mode: "single", cwd: repo, async: true, status: "cancelled", tasks: [{ role: "worker", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status: "aborted" }] } as any);
+    }, BACKGROUND_CONTEXT);
+    await on.agent_settled({}, ctx);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].message.content, /cancelled1[\s\S]*Uncommitted changes[\s\S]*: 1 uncommitted file\b/);
+  } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await rm(repo, { recursive: true, force: true }); }
+});
+
+test("an answer that stood without passing review or tests carries its guard warning into the report", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  const { defineEntry } = await import("@earendil-works/pi-durable");
+  const GuardNote = defineEntry<{ text: string }>("guards.note");
+  // pi-guards appends its note after the answer entry; a host whose init does the same, once the worker has answered.
+  const key = Symbol.for("pi-guards.host");
+  (globalThis as any)[key] = { version: 1, extensions: () => [], init: () => undefined, opened: () => {}, closed: () => {}, pending: () => [], subscribe: () => () => {}, decide: async () => "not_found", watch: () => () => {} };
+  faux.setResponses([fauxAssistantMessage("answer")]);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const create = runtime.harness.createConversation.bind(runtime.harness), submission = runtime.harness.submission.bind(runtime.harness);
+  let worker: any;
+  runtime.harness.createConversation = async (options: any, context: any) => (worker = await create(options, context));
+  // As pi-guards does: the note is appended after the answer, and only then does the submission settle.
+  (runtime.harness as any).submission = async (id: any, context: any) => {
+    const found = await submission(id, context);
+    if (!found) return found;
+    const wait = found.wait.bind(found);
+    (found as any).wait = async (inner: any) => { const settled = await wait(inner); await worker.commit(async (tx: any) => { await tx.appendEntry(GuardNote, worker.id, { data: { text: "tests still failing" } }); }, BACKGROUND_CONTEXT); return settled; };
+    return found;
+  };
+  const result = await Promise.race([tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx), new Promise((_, reject) => setTimeout(() => reject(new Error("test timed out")), 8000))]) as any;
+  delete (globalThis as any)[key];
+  assert.equal(result.details.status, "done");
+  assert.match(result.content[0].text, /\[guard warning: tests still failing\]/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a role may list an MCP tool of a server the user allowed for workers, and unlisted servers' tools are refused", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { closeWorkerMcp } = await import("./mcp-tools.ts");
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] } } }));
+  writeFileSync(join(dir, "pi-worker-mcp.json"), JSON.stringify({ servers: ["fixture"] }));
+  await closeWorkerMcp();
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  try {
+    await tools.teamwork_define_role.execute("id", { name: "looker", instructions: "look", tools: ["read", "mcp__fixture__echo"] }, undefined, undefined, ctx);
+    await assert.rejects(tools.teamwork_define_role.execute("id", { name: "other", instructions: "x", tools: ["mcp__nothere__echo"] }, undefined, undefined, ctx), /Role tools must be selected from .*mcp__fixture__echo/);
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "looker", task: "t" }] }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
+    const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+    assert.deepEqual((await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0].tasks[0].tools, ["read", "mcp__fixture__echo"]);
+  } finally {
+    await closeDurableRuntime(ctx, "pi-teamwork");
+    await closeWorkerMcp();
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

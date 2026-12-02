@@ -1,11 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText } from "./workflow-utils.ts";
+import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask, brief } from "./workflow-state.ts";
 
 test("assistant output extracts text from the durable answer entry", () => {
   assert.equal(assistantText({ model: [{ role: "assistant", content: [{ type: "text", text: "answer" }, { type: "thinking", thinking: "hidden" }] }] } as any), "answer");
   assert.equal(assistantText(undefined), "(no assistant output)");
+  // An answer entry may carry several assistant messages; the user's own are not the answer.
+  assert.equal(assistantText({ model: [{ role: "user", content: "q" }, { role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "assistant", content: [{ type: "text", text: "two" }] }] } as any), "one\ntwo");
+  assert.equal(assistantText({ model: [{ role: "assistant", content: [{ type: "thinking", thinking: "x" }] }] } as any), "(no assistant output)");
+});
+
+test("a chain step sees every earlier output by role, cut to the budget with the first and latest kept first", () => {
+  assert.equal(chainContext([]), "");
+  assert.equal(chainContext([{ role: "scout", output: "found" }, { role: "worker" }, { role: "reviewer", output: "ok" }]), "### 1. scout\nfound\n\n### 3. reviewer\nok");
+  const big = (role: string, size: number) => ({ role, output: "x".repeat(size) });
+  const cut = chainContext([big("a", 30), big("b", 30), big("c", 30)], 10, 25);
+  // 25 characters in all: a and c (first and latest) take 10 and 10, b gets the 5 left.
+  assert.match(cut, /### 1\. a\nx{10}\n\(truncated: 20 more characters\)/);
+  assert.match(cut, /### 2\. b\nx{5}\n\(truncated: 25 more characters\)/);
+  assert.match(cut, /### 3\. c\nx{10}\n\(truncated: 20 more characters\)/);
+  assert.match(chainContext([big("a", 5), big("b", 5), big("c", 5)], 10, 10), /### 2\. b\n\(omitted: context budget\)/);
+});
+
+test("guard notes after an answer are joined, and a transcript line shows messages, tool calls and notes", () => {
+  assert.equal(guardNotes([{ kind: "model", data: undefined }]), undefined);
+  assert.equal(guardNotes([{ kind: "guards.note", data: { text: "tests still failing" } }, { kind: "guards.note", data: { text: "review limit" } }, { kind: "guards.note", data: {} }]), "tests still failing; review limit");
+  assert.equal(entryText({ model: [{ role: "assistant", content: [{ type: "text", text: "hi" }, { type: "toolCall", id: "1", name: "read", arguments: { path: "a" } }] }, { role: "user", content: "go" }] } as any), 'hi\n-> read {"path":"a"}\ngo');
+  assert.equal(entryText({ data: { text: "note" } }), "note");
 });
 
 test("durable queue resumes pending parallel work and chains in order", () => {
@@ -75,4 +97,23 @@ test("the checklist shows running workflows' tasks with their state and cuts a l
   assert.equal(lines.at(-1), "  ⋮ 4 more");
   assert.deepEqual(checklist([workflows[1]]), []);
   assert.equal(brief("Repos: /Users/me/Work/pi-swarm and ~/x/pi-schedule.\n Fix ./src/a.ts"), "Repos: pi-swarm and pi-schedule. Fix a.ts");
+});
+
+test("a task's model comes from the task, else its role, else the session", () => {
+  assert.equal(pickModel("s", "r", "t"), "t");
+  assert.equal(pickModel("s", "r"), "r");
+  assert.equal(pickModel("s"), "s");
+  assert.deepEqual(parseModel("anthropic/claude-x"), { provider: "anthropic", modelId: "claude-x" });
+  assert.deepEqual(parseModel("openrouter/a/b"), { provider: "openrouter", modelId: "a/b" });
+  for (const bad of ["claude", "/x", "x/"]) assert.equal(parseModel(bad), undefined);
+});
+
+test("only parallel tasks that can edit or write get a worktree", () => {
+  const read = { tools: ["read", "grep"] }, write = { tools: ["read", "edit", "write"] };
+  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write, write, read]), [1, 2]);
+  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write]), [], "one writer has nothing to overwrite");
+  assert.deepEqual(worktreeTasks("parallel", true, [read, write]), [1]);
+  assert.deepEqual(worktreeTasks("parallel", false, [write, write]), []);
+  assert.deepEqual(worktreeTasks("chain", true, [write, write]), []);
+  assert.deepEqual(worktreeTasks("single", true, [write]), []);
 });
