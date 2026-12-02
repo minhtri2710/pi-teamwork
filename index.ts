@@ -137,7 +137,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
           workflowTask.status = "aborted";
           delete workflowTask.output;
           delete workflowTask.error;
-          if (outcome.status === "cancelling" && !state.jobs.some((item) => item.workflowId === outcome.id && item.id !== current.id && item.status === "running")) outcome.status = "cancelled";
+          if (!state.jobs.some((item) => item.workflowId === outcome.id && item.id !== current.id && item.status === "running")) outcome.status = "cancelled";
         } else failedWorkflow = settleWorkflowTask(outcome!, current.taskIndex, finalStatus, current.output, current.error);
         if (current.guardNote) workflowTask.guardNote = current.guardNote;
         else delete workflowTask.guardNote;
