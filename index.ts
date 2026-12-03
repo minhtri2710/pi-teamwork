@@ -277,8 +277,6 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
   }, BACKGROUND_CONTEXT);
   afterSettle(runtime);
 }
-/** The cancel contract pi-orchestrator reads (see its index.ts); this package's declaration is linked there by tests. */
-export type DispatchHost = { version: 1; cancel(ctx: ExtensionContext, ids: readonly string[]): Promise<void> };
 /** pi-guards, when installed: its contract on globalThis (see that package's registry.ts). */
 type ParkedCall = { taskId: number; conversationId: number; command: string; reason: string };
 export type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; init(config: { review?: boolean; testCommand?: string }): ((tx: any, id: any) => Promise<void>) | undefined; opened(host: string, harness: unknown, signals: typeof defineSignal): void; closed(host: string): void; pending(host: string): readonly ParkedCall[]; subscribe(host: string, listener: () => void): () => void; decide(host: string, taskId: number, allow: boolean, note?: string): Promise<string>; watch(host: string): () => void };
@@ -523,10 +521,6 @@ function reportOf(workflow: Readonly<Workflow>) {
 export default function (pi: ExtensionAPI) {
   (globalThis as Record<symbol, unknown>)[INSTANCE] = instance;
   retired = false;
-  // pi-orchestrator cancels the workflows its plan dispatched through this; a session without a database has none.
-  // pi-orchestrator's dispatch-contract.test.ts links this shape to the DispatchHost it reads.
-  const host: DispatchHost = { version: 1, cancel: async (ctx: ExtensionContext, ids: readonly string[]) => { if (await hasDurableRuntime(ctx, "pi-teamwork")) await cancelWorkflows(await openRuntime(ctx), new Set(ids)); } };
-  (globalThis as Record<symbol, unknown>)[Symbol.for("pi-teamwork.host")] = host;
   /**
    * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
    * as one follow-up message (see `deliverAsync`). The worktrees made for it go when it cannot be stored.
@@ -549,7 +543,7 @@ export default function (pi: ExtensionAPI) {
     } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
     await drive(runtime);
     if (workflow.async) {
-      // The update names the workflow, as a waiting call's do, so pi-orchestrator records it while the plan runs.
+      // The update names the workflow, as a waiting call's do.
       onUpdate?.({ content: [{ type: "text", text: `Teamwork ${workflow.id}: started` }], details: workflow });
       return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
     }
