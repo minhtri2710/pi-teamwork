@@ -96,6 +96,8 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
     const timer = setInterval(loadDetail, DETAIL_MS);
     rebuild();
     loadDetail();
+    // The rows the command is shown in, as the last render had them: a page of a command is that many rows, no more.
+    let viewport = 1;
     const act = (label: string, run: () => Promise<string | void>) => {
       note = `${label}...`;
       void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { reload(); tui.requestRender(); });
@@ -118,7 +120,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         const next = current?.parked[0];
         const asking = next !== undefined && next.taskId === approving;
         const bottom = [rule()];
-        if (note) bottom.push(row(theme.fg("dim", note)));
+        if (note) bottom.push(row(theme.fg("dim", replaceControlCharacters(note))));
         if (next && source.decide) bottom.push(row(theme.fg("warning", `teamwork:${next.taskId} waits: ${replaceControlCharacters(next.command.replace(/\s+/g, " "))}`)));
         // Wrapped, not cut: a narrow pane must still show every key it accepts.
         const hint = asking ? theme.fg("warning", `Allow teamwork:${next.taskId}? The whole command is above: ${keys(keybindings, "tui.select.pageDown")} to its end, then y allows · any other key goes back`) : confirming && confirming === current?.id
@@ -133,6 +135,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         const shown = asking ? next.command.split("\n").flatMap((line) => wrapTextWithAnsi(replaceControlCharacters(line), inner))
           : !current ? [theme.fg("dim", "No teamwork workflows.")] : current.id === bodyOf ? body : [theme.fg("dim", "Loading...")];
         const room = Math.max(1, Math.min(shown.length, height - top.length - bottom.length));
+        viewport = room;
         scroll = Math.max(0, Math.min(scroll, shown.length - room));
         if (asking) seenEnd ||= scroll + room >= shown.length;
         const middle = Array.from({ length: room }, (_, index) => row(shown[scroll + index] ?? ""));
@@ -140,7 +143,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
       },
       handleInput(data: string): void {
         const current = selected();
-        const page = Math.max(1, Math.floor(tui.terminal.rows / 2));
+        const page = Math.max(1, approving !== undefined ? viewport : Math.floor(tui.terminal.rows / 2));
         if (approving !== undefined) {
           const taskId = approving, live = current?.parked[0]?.taskId === taskId && !!source.decide, yes = matchesKey(data, "y") && live;
           if (keybindings.matches(data, "tui.select.pageUp")) scroll = Math.max(0, scroll - page);

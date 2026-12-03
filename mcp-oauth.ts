@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
@@ -36,8 +36,9 @@ export function withFile<T>(change: (states: States) => { result: T; write?: boo
     const { result, write } = change(states);
     if (write) {
       // Written beside and renamed over, so a crash mid-write leaves the old file, not a cut one.
-      const temp = `${file}.${process.pid}.tmp`;
-      try { writeFileSync(temp, `${JSON.stringify(states, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 }); renameSync(temp, file); }
+      // Beside the real file, so a symlinked store keeps its link; wx, so a file or link planted at the temp name is never followed.
+      const target = realpathSync(file), temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+      try { writeFileSync(temp, `${JSON.stringify(states, null, 2)}\n`, { encoding: "utf-8", mode: 0o600, flag: "wx" }); renameSync(temp, target); }
       catch (error) { rmSync(temp, { force: true }); throw error; }
     }
     return result;

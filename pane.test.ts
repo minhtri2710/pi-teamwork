@@ -136,3 +136,50 @@ test("the pane shows the empty state once every workflow is gone, instead of the
   };
   await openTeamworkPane({ mode: "tui", ui } as any, source);
 });
+
+test("a note's control characters never reach the screen", async () => {
+  initTheme();
+  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command: "ls" }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async () => "bad\u001b[31mred", cancel: async () => {} };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        pane.handleInput("a");
+        pane.render(100);
+        pane.handleInput("y");
+        await tick();
+        const screen = pane.render(100).join("\n");
+        assert.match(screen, /bad.*red/);
+        assert.doesNotMatch(screen, /\u001b/);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});
+
+test("PageDown over a parked command moves by the rows the pane shows, so no line is skipped", async () => {
+  initTheme();
+  const command = Array.from({ length: 80 }, (_, index) => `echo step ${index + 1}`).join("\n");
+  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async () => "ok", cancel: async () => {} };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 12 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        pane.handleInput("a");
+        const steps = (screen: string[]) => screen.flatMap((line) => { const m = /^│ echo step (\d+)/.exec(line); return m ? [Number(m[1])] : []; });
+        let last = Math.max(...steps(pane.render(100)));
+        for (let pages = 0; pages < 4; pages++) {
+          pane.handleInput(PAGE_DOWN);
+          const shown = steps(pane.render(100));
+          assert.ok(Math.min(...shown) <= last + 1, `page ${pages} skipped lines after ${last}: starts at ${Math.min(...shown)}`);
+          last = Math.max(...shown);
+        }
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});

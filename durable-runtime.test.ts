@@ -623,3 +623,34 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an async workflow started before a /reload delivers its result through the instance that took over", async () => {
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const activate = async (tag: string) => {
+    const { default: teamwork } = await import(`./index.ts?${tag}`);
+    const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
+    teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+    return { on, tools, sent };
+  };
+  const faux = fauxProvider(), model = faux.getModel();
+  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  faux.setResponses([async () => { await gate; return fauxAssistantMessage("late answer"); }] as any);
+  const before = await activate("before-reload");
+  try {
+    await before.tools.teamwork_define_role.execute("id", { name: "r1", instructions: "i" }, undefined, undefined, ctx);
+    const started = await before.tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "r1", task: "t" }] }, undefined, undefined, ctx);
+    await before.on.session_shutdown({ reason: "reload" }, ctx);
+    const after = await activate("after-reload");
+    await after.on.session_start({ reason: "reload" }, ctx);
+    release();
+    const deadline = Date.now() + 5000;
+    while (after.sent.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(after.sent.length, 1, "the new instance delivers it");
+    assert.match(after.sent[0].message.content, new RegExp(`${started.details.workflowId}[\\s\\S]*late answer`));
+    assert.equal(before.sent.length, 0);
+    await after.on.session_shutdown({ reason: "quit" }, ctx);
+  } finally { release(); await closeDurableRuntime(ctx, "pi-teamwork"); }
+});
