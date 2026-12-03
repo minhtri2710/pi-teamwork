@@ -12,8 +12,8 @@ export type WorkerCodemode = { enabled: boolean; only: boolean };
 
 export function codemodeOf(settings: { defaultTools?: readonly string[]; codemode?: { mode?: string } }): WorkerCodemode {
   const entries = settings.defaultTools ?? [];
-  let enabled = entries.includes("codemode");
-  for (const entry of entries) { if (entry === "+codemode") enabled = true; else if (entry === "-codemode") enabled = false; }
+  let enabled = false;
+  for (const entry of entries) { if (entry === "codemode" || entry === "+codemode") enabled = true; else if (entry === "-codemode") enabled = false; }
   return { enabled, only: enabled && settings.codemode?.mode === "only" };
 }
 

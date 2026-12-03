@@ -4,7 +4,7 @@ import { defineExtension, defineTool, type Extension, type ToolRegistration } fr
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createMcpToolName, limitMcpContent, McpAuthRequiredError, McpClient, normalizeMcpInputSchema, StdioTransport, StreamableHttpTransport, toMcpModelContent, validateMcpServerConfig, type McpTransport } from "@earendil-works/pi-mcp";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
-import { usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
+import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
 /** `<agent dir>/pi-worker-mcp.json`: `{ "servers": ["name", ...] }`, names from the user's `mcp.json`. Workers get no MCP tool unless listed. */
 export const WORKER_MCP_FILE = "pi-worker-mcp.json";
@@ -33,7 +33,7 @@ function selectedServers(errors: string[]) {
   const defined = (readJson(join(getAgentDir(), "mcp.json")) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
   const chosen: { name: string; kind: "stdio" | "http"; config: any }[] = [];
   for (const name of new Set(listed as string[])) {
-    const checked = validateMcpServerConfig(name, defined[name]);
+    const checked = validateMcpServerConfig(name, defined[name], { checkMetadataDocumentCallback });
     if (checked.kind === "invalid") errors.push(defined[name] === undefined ? `${name}: not defined in mcp.json` : checked.error);
     else if (checked.config.enabled !== false) chosen.push({ name, kind: checked.kind, config: checked.config });
   }

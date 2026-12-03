@@ -170,7 +170,7 @@ test("roles may list the read-only grep and find tools, which search without a s
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
   try { assert.equal((await text("grep", { pattern: "x" })).trim(), "from-pi-bin"); }
-  finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; }
+  finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; await (await import("node:fs/promises")).rm(agentDir, { recursive: true, force: true }); }
   // A search past the output limit stops there instead of failing.
   assert.match(await text("grep", { pattern: ".", path: "node_modules" }), /\(truncated; narrow the pattern or path\)$/);
 });
@@ -441,6 +441,7 @@ test("parallel writers get worktrees beside the repository, read-only roles keep
   assert.equal(git("worktree", "list").split("\n").length, before);
   assert.equal(basename(join(base, "repo.teamwork-worktrees")), "repo.teamwork-worktrees");
   await closeDurableRuntime(ctx, "pi-teamwork");
+  (await import("node:fs")).rmSync(base, { recursive: true, force: true });
 });
 
 async function fauxSession() {
@@ -653,4 +654,40 @@ test("an async workflow started before a /reload delivers its result through the
     assert.equal(before.sent.length, 0);
     await after.on.session_shutdown({ reason: "quit" }, ctx);
   } finally { release(); await closeDurableRuntime(ctx, "pi-teamwork"); }
+});
+
+const holders = (ctx: any) => [...((globalThis as any)[Symbol.for("pi-worker-mcp")]?.holders ?? [])].includes(`pi-teamwork:${ctx.sessionManager.getSessionId()}`);
+
+test("a runtime that fails to open gives back the worker MCP and sandbox claims it took", async () => {
+  const { tools, ctx } = await fauxSession();
+  ctx.modelRegistry.getAll = () => { throw new Error("registry broke"); };
+  await assert.rejects(tools.teamwork_define_role.execute("id", { name: "r3", instructions: "i" }, undefined, undefined, ctx), /registry broke/);
+  assert.equal(holders(ctx), false);
+});
+
+test("a shutdown whose runtime fails to close still gives back the claims, and reports the failure", async () => {
+  const { tools, on, ctx } = await fauxSession();
+  await tools.teamwork_define_role.execute("id", { name: "r4", instructions: "i" }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const close = runtime.harness.close.bind(runtime.harness);
+  runtime.harness.close = async (context: any) => { await close(context); throw new Error("close broke"); };
+  await assert.rejects(on.session_shutdown({ reason: "quit" }, ctx), /close broke/);
+  assert.equal(holders(ctx), false);
+});
+
+test("a transcript page whose newest entries have no text still offers the cursor to the older ones", async () => {
+  const { tools, on, ctx, Workflows } = await fauxSession();
+  const { defineEntry } = await import("@earendil-works/pi-durable");
+  const Blank = defineEntry<{ n: number }>("test.blank");
+  try {
+    await tools.teamwork_define_role.execute("id", { name: "r5", instructions: "i" }, undefined, undefined, ctx);
+    const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+    const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "faux" }, extensions: [] } } as any, BACKGROUND_CONTEXT);
+    await runtime.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).jobs.push({ id: "j1", workflowId: "w", taskIndex: 0, role: "scout", prompt: "p", conversationId: conversation.id, status: "done" } as any);
+      for (let n = 0; n < 4; n++) await tx.appendEntry(Blank, conversation.id, { data: { n } });
+    }, BACKGROUND_CONTEXT);
+    const text = (await tools.teamwork_transcript.execute("id", { jobId: "j1", limit: 2 }, undefined, undefined, ctx)).content[0].text;
+    assert.match(text, /No transcript entries\.\n\(older entries: beforeEntryId=\d+\)/);
+  } finally { await on.session_shutdown({ reason: "quit" }, ctx); }
 });

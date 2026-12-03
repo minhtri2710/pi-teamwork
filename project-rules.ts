@@ -24,7 +24,7 @@ const read = (file: string) => {
 export function projectRules(cwd: string, max = 6000): string {
   const dirs: string[] = [];
   for (let dir = resolve(cwd); !dirs.includes(dir); dir = dirname(dir)) dirs.unshift(dir);
-  const parts = [...new Set([resolve(getAgentDir()), ...dirs])].flatMap((dir) => { const text = NAMES.map((name) => read(join(dir, name))).find(Boolean); return text ? [`# ${dir}\n${text}`] : []; });
+  const parts = [...new Set([resolve(getAgentDir()), ...dirs])].flatMap((dir) => { const text = read(join(dir, NAMES[0])) || read(join(dir, NAMES[1])); return text ? [`# ${dir}\n${text}`] : []; });
   if (!parts.length) return "";
   const text = parts.join("\n\n");
   return text.length > max ? `...${text.slice(-max)}` : text;
