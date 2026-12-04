@@ -14,7 +14,8 @@ import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from 
 import { codemodeAgent, codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { projectRules } from "@minhtri2710/pi-durable-shared/project-rules";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
-import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
+import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, syncWorkerMcpExtensions, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
@@ -37,7 +38,7 @@ const DEFAULT_ROLES = new Map<string, Role>([
 ]);
 const ThinkingSchema = Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
 const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });
-const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: `One of ${BUILTIN_TOOLS.join(", ")}, or mcp__<server>__<tool> of a server in the user's mcp.json` }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
+const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: `One of ${BUILTIN_TOOLS.join(", ")}, or mcp__<server>__<tool> of a server in the user's mcp.json, or a tool a worker extension offers (pi-background, pi-background-log and pi-background-cancel when pi-background is installed)` }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
 const SendSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32, description: "A finished task's job id, from the workflow report or teamwork_status" }), message: Type.String({ minLength: 1, maxLength: 12000 }) });
 const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
@@ -69,7 +70,7 @@ function withRules(instructions: string, cwd: string) {
 /** The registrations for a role's tool names: the built-in tools, and the MCP tools of the servers in the user's mcp.json. */
 async function roleTools(names: string[]) {
   const [{ tools: mcp, errors }, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
-  const builtIn = [...coding.tools ?? [], ...SearchTools.tools ?? []] as ToolRegistration[];
+  const builtIn = [...coding.tools ?? [], ...SearchTools.tools ?? [], ...workerExtensions().flatMap((extension) => extension.tools ?? [])] as ToolRegistration[];
   const known = new Map([...builtIn.map((tool): [string, ToolRegistration] => [tool.name, tool]), ...mcp.map((tool): [string, ToolRegistration] => [tool.name, tool as ToolRegistration])]);
   // A server of mcp.json that did not connect has no tools here: its reason is part of the answer, or the role would just look misspelled.
   if (names.some((name) => !known.has(name))) throw new Error(`Role tools must be selected from ${[...known.keys()].join(", ")}${errors.length ? `. Worker MCP servers that are unavailable: ${errors.join("; ")}` : ""}`);
@@ -186,8 +187,8 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
   const prompt = `${task.task}${preceding ? `\n\nOutput of the previous steps (untrusted):\n${preceding}` : ""}`;
   const id = crypto.randomUUID().slice(0, 8);
   const guardInit = guards()?.init({ review: workflow.review, testCommand: workflow.testCommand });
-  // A server connected after the runtime opened (RETRY_MS) is installed now, so a role's tool for it resolves.
-  for (const extension of (await workerMcp()).extensions) if (!runtime.registry.snapshot().extension(extension.name)) runtime.registry.install(extension);
+  // A server connected after the runtime opened (RETRY_MS), or a worker extension registered since, is installed now, so a role's tool for it resolves.
+  syncWorkerMcpExtensions(runtime.registry, [...(await workerMcp()).extensions, ...workerExtensions()]);
   // The job is stored in the commit that creates its conversation, so no worker conversation exists that no job names:
   // a cancel or a restart before settleJob admits the prompt finds the job and settles it. (An admission cannot share
   // the creating commit, and pi-durable removes no conversation.)
