@@ -1,6 +1,16 @@
 export type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; output?: string; error?: string };
 export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; error?: string };
 
+/**
+ * Whether a workflow may be dropped from the stored list when it grows past its cap: only one that is over and, when it
+ * runs in the background, already reported to the model. A running or cancelling workflow still has jobs to settle, and an
+ * async one not yet `notified` would lose its result if dropped, since the follow-up reads it from the list.
+ */
+export function prunable(workflow: Pick<WorkflowState, "status"> & { async?: boolean; notified?: boolean }) {
+  if (workflow.status === "running" || workflow.status === "cancelling") return false;
+  return !workflow.async || workflow.notified === true;
+}
+
 export function activeTaskSlots(workflows: readonly WorkflowState[]) {
   return workflows.reduce((count, workflow) => count + (workflow.mode === "chain"
     ? Number(workflow.status === "running" || workflow.tasks.some((task) => task.status === "running"))

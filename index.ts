@@ -15,7 +15,7 @@ import { codemodeAgent, codemodeOf, configureWorkerCodemode, holdWorkerCodemode,
 import { projectRules } from "pi-durable-shared/project-rules";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 
 const MAX_TASKS = 8;
@@ -561,7 +561,7 @@ export default function (pi: ExtensionAPI) {
         }
         current.workflows.push(workflow);
         if (current.workflows.length > MAX_WORKFLOWS) {
-          const removable = current.workflows.filter((item) => item.status !== "running" && item.status !== "cancelling");
+          const removable = current.workflows.filter(prunable);
           const dropCount = Math.min(removable.length, current.workflows.length - MAX_WORKFLOWS);
           if (dropCount > 0) {
             const dropIds = new Set(removable.slice(0, dropCount).map((item) => item.id));

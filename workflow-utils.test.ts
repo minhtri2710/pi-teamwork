@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask, brief } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
+
+test("a workflow is prunable only when it is over, and an async one only once its result was reported", () => {
+  for (const status of ["running", "cancelling"] as const) {
+    assert.equal(prunable({ status }), false, status);
+    assert.equal(prunable({ status, async: true, notified: true }), false, `${status} even when notified`);
+  }
+  for (const status of ["done", "failed", "cancelled"] as const) {
+    assert.equal(prunable({ status }), true, `${status} in the foreground`);
+    assert.equal(prunable({ status, async: true }), false, `${status} async, not yet notified`);
+    assert.equal(prunable({ status, async: true, notified: false }), false);
+    assert.equal(prunable({ status, async: true, notified: true }), true, `${status} async, notified`);
+  }
+});
 
 test("assistant output extracts text from the durable answer entry", () => {
   assert.equal(assistantText({ model: [{ role: "assistant", content: [{ type: "text", text: "answer" }, { type: "thinking", thinking: "hidden" }] }] } as any), "answer");
