@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "pi-durable-shared/durable-runtime";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 
 const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
@@ -135,7 +135,7 @@ test("a role defined in a fresh session is found by the next workflow", async ()
 // rg and fd as Pi's tools find them: on PATH or in Pi's own bin, which only Pi's tools download.
 const searchBinaries = ["rg", "fd"].every((name) => [...(process.env.PATH ?? "").split(":"), `${process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME}/.pi/agent`}/bin`].some((dir) => dir && existsSync(`${dir}/${name}`)));
 test("roles may list the read-only grep and find tools, which search without a shell", { skip: searchBinaries ? false : "rg and fd are not installed" }, async () => {
-  const { SearchTools } = await import("pi-durable-shared/search-tools");
+  const { SearchTools } = await import("@minhtri2710/pi-durable-shared/search-tools");
   const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
   const tool = (name: string) => SearchTools.tools!.find((item) => item.name === name)! as any;
   const api = { env: new NodeExecutionEnv({ cwd: process.cwd() }) } as any;
@@ -588,11 +588,11 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { closeWorkerMcp } = await import("pi-durable-shared/mcp-tools");
+  const { closeWorkerMcp } = await import("@minhtri2710/pi-durable-shared/mcp-tools");
   const { default: teamwork, Workflows } = await import("./index.ts");
   const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "node_modules", "pi-durable-shared", "src", "mcp-fixture-server.mjs")] } } }));
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "node_modules", "@minhtri2710", "pi-durable-shared", "src", "mcp-fixture-server.mjs")] } } }));
   writeFileSync(join(dir, "pi-worker-mcp.json"), JSON.stringify({ servers: ["fixture"] }));
   await closeWorkerMcp();
   const tools: Record<string, any> = {};
@@ -614,7 +614,7 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
 
 test("an async workflow started before a /reload delivers its result through the instance that took over", async () => {
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
-  const { loadTwice } = await import("pi-durable-shared/testing");
+  const { loadTwice } = await import("@minhtri2710/pi-durable-shared/testing");
   const [olderModule, newerModule] = await loadTwice<typeof import("./index.ts")>(new URL("./index.ts", import.meta.url).href);
   const activate = async (tag: string) => {
     const teamwork = (tag === "before-reload" ? olderModule : newerModule).default;
