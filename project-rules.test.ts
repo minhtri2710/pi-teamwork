@@ -41,3 +41,14 @@ test("a symlinked or oversized rules file is not read as the worker's instructio
   writeFileSync(join(dir, "AGENTS.md"), "x".repeat(400 * 1024));
   assert.ok(projectRules(dir, 1e9).length < 300 * 1024, "reads a bounded number of bytes");
 });
+
+test("large repo rules do not evict global user rules", () => {
+  const dir = join(ROOT, "big-repo");
+  mkdirSync(dir);
+  writeFileSync(join(AGENT_DIR, "AGENTS.md"), "GLOBAL_SAFETY_RULE");
+  writeFileSync(join(dir, "AGENTS.md"), "LOCAL_RULE ".repeat(1000));
+  const rules = projectRules(dir, 6000);
+  assert.match(rules, /GLOBAL_SAFETY_RULE/);
+  assert.match(rules, /LOCAL_RULE/);
+  assert.ok(rules.length <= 6010);
+});

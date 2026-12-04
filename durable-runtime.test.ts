@@ -186,12 +186,14 @@ test("a close started while the runtime opens wins: the opener is refused, never
 
 test("the status bar follows a fresh session, and reopening its runtime publishes no new registry", async () => {
   const { Workflows, default: teamwork } = await import("./index.ts");
-  const commands: Record<string, any> = {}, status: (string | undefined)[] = [];
-  teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
+  const commands: Record<string, any> = {}, tools: Record<string, any> = {}, status: (string | undefined)[] = [];
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
   // The checklist is a component factory, so it cuts its lines to the screen width.
   const widgets: (((...args: unknown[]) => { render(width: number): string[] }) | undefined)[] = [];
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, widget?: any) => widgets.push(widget) } };
   await commands.teamwork.handler("status", ctx);
+  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false, "/teamwork status does not open an empty database");
+  await tools.teamwork_define_role.execute("id", { name: "r-status", instructions: "i" }, undefined, undefined, ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   let published = 0;
   const unsubscribe = runtime.registry.subscribe(() => published++);
@@ -690,4 +692,34 @@ test("a transcript page whose newest entries have no text still offers the curso
     const text = (await tools.teamwork_transcript.execute("id", { jobId: "j1", limit: 2 }, undefined, undefined, ctx)).content[0].text;
     assert.match(text, /No transcript entries\.\n\(older entries: beforeEntryId=\d+\)/);
   } finally { await on.session_shutdown({ reason: "quit" }, ctx); }
+});
+
+test("review fixes: entryText handles undefined tool args and codemode summaries, and pane renders safely at narrow widths", async () => {
+  const { entryText } = await import("./workflow-utils.ts");
+  assert.equal(entryText({ model: [{ role: "assistant", content: [{ type: "toolCall", name: "bash" }] } as any] }), "-> bash {}");
+  assert.equal(entryText({ model: [{ role: "toolResult", toolName: "codemode", details: { calls: [{ name: "read", status: "ok" }, { name: "bash", status: "error" }] }, content: [] } as any] }), "[codemode: read:ok, bash:error]");
+
+  const { openTeamworkPane } = await import("./pane.ts");
+  const { visibleWidth } = await import("@earendil-works/pi-tui");
+  let capturedRender: ((width: number) => string[]) | undefined;
+  const ctx: any = {
+    mode: "tui",
+    ui: {
+      notify: () => {},
+      custom: async (factory: any) => {
+        const comp = factory({ terminal: { rows: 20 }, requestRender: () => {} }, { fg: (_c: string, s: string) => s }, { getKeys: () => ["q"], matches: () => false }, () => {});
+        capturedRender = (w: number) => comp.render(w);
+        const lines = comp.render(10);
+        for (const line of lines) assert.ok(visibleWidth(line) <= 10, `expected width <= 10, got ${visibleWidth(line)}`);
+        comp.dispose();
+      },
+    },
+  };
+  await openTeamworkPane(ctx, {
+    load: async () => [{ id: "w1", title: "Very long workflow title here", active: false, parked: [] }],
+    subscribe: () => () => {},
+    detail: async () => ["detail line"],
+    cancel: async () => {},
+  });
+  assert.ok(capturedRender);
 });

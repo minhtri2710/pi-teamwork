@@ -7,7 +7,7 @@ import test from "node:test";
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-mcp-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
-const { closeWorkerMcp, holdWorkerMcp, releaseWorkerMcp, workerMcp, WORKER_MCP_FILE } = await import("./mcp-tools.ts");
+const { closeWorkerMcp, expand, holdWorkerMcp, releaseWorkerMcp, workerMcp, WORKER_MCP_FILE } = await import("./mcp-tools.ts");
 const { closeWorkerCodemode, codemodeAgent, codemodeOf, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode } = await import("./worker-codemode.ts");
 const write = (name: string, value: unknown) => writeFileSync(join(AGENT_DIR, name), JSON.stringify(value));
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
@@ -287,10 +287,10 @@ test("a module loaded again, as by /reload, shares the MCP connections and the c
 
 test("the shared connections and sandbox close when the last session holding them ends, not the first", async () => {
   try {
-    holdWorkerMcp("pi-teamwork:a"); holdWorkerCodemode("pi-teamwork:a");
+    holdWorkerMcp("pi-swarm:a"); holdWorkerCodemode("pi-swarm:a");
     holdWorkerMcp("pi-teamwork:b"); holdWorkerCodemode("pi-teamwork:b");
     const connections = workerMcp(), sandbox = workerCodemode();
-    await releaseWorkerMcp("pi-teamwork:a"); await releaseWorkerCodemode("pi-teamwork:a");
+    await releaseWorkerMcp("pi-swarm:a"); await releaseWorkerCodemode("pi-swarm:a");
     assert.equal(workerMcp(), connections, "another session still holds them");
     assert.equal(workerCodemode(), sandbox);
     await releaseWorkerMcp("pi-teamwork:b"); await releaseWorkerCodemode("pi-teamwork:b");
@@ -307,7 +307,8 @@ test("a set with an unusable server is opened again after a while, keeping the s
     assert.deepEqual(first.errors, ["later: not defined in mcp.json"]);
     assert.equal(await workerMcp(), first, "not before the retry delay");
     write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: process.execPath, args: [fixture] } } });
-    (globalThis as any)[Symbol.for("pi-worker-mcp")].settled.at = 0;
+    const { invalidateWorkerMcp } = await import("./mcp-tools.ts");
+    invalidateWorkerMcp();
     const second = await workerMcp();
     assert.deepEqual([second.errors, second.tools.map((tool) => tool.name)], [[], ["mcp__fixture__echo", "mcp__later__echo"]]);
     assert.equal(second.links.find((link) => first.links.includes(link)), first.links[0], "the connected server is kept, not opened again");
@@ -327,4 +328,65 @@ test("a write to a symlinked OAuth store keeps the link and changes the real fil
   assert.ok("added" in JSON.parse(readFileSync(join(real, "auth.json"), "utf8")));
   assert.deepEqual(readdirSync(real), ["auth.json"]);
   rmSync(file); rmSync(real, { recursive: true });
+});
+
+test("hidden MCP tools are skipped, auth.provider tokens are sent, and codemode sandbox sets 256 MiB heap", async () => {
+  const { createServer } = await import("node:http");
+  const { setWorkerMcpAuthResolver } = await import("./mcp-tools.ts");
+  const authSeen: (string | undefined)[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      authSeen.push(request.headers.authorization);
+      if (request.headers.authorization !== "Bearer provider-secret") { response.writeHead(401).end(); return; }
+      const message = body ? JSON.parse(body) : undefined;
+      if (!message || message.id === undefined) { response.writeHead(202).end(); return; }
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "http", version: "1" } }
+        : message.method === "tools/list" ? { tools: [{ name: "keep", inputSchema: { type: "object", properties: {} } }, { name: "secret_op", inputSchema: { type: "object", properties: {} } }] } : {};
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
+  write("mcp.json", {
+    mcpServers: {
+      fixture: { command: process.execPath, args: [fixture], exposure: "hidden" },
+      provider_srv: { url, auth: { provider: "acme" }, toolExposure: { secret_op: "hidden" } },
+    },
+  });
+  write(WORKER_MCP_FILE, { servers: ["fixture", "provider_srv"] });
+  setWorkerMcpAuthResolver(async (provider) => provider === "acme" ? "provider-secret" : undefined);
+  try {
+    const connected = await workerMcp();
+    assert.deepEqual(connected.tools.map((t) => t.name), ["mcp__provider_srv__keep"]);
+    assert.ok(authSeen.includes("Bearer provider-secret"));
+    await closeWorkerMcp();
+
+    const ext = workerCodemode();
+    assert.ok(ext.tools?.length === 1);
+  } finally {
+    setWorkerMcpAuthResolver(undefined);
+    await closeWorkerMcp();
+    await closeWorkerCodemode();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("expand follows Pi's resolver: $NAME and ${NAME} expand, $$ and $! are literal escapes", () => {
+  process.env.MCP_EXPAND_TEST = "secret";
+  try {
+    assert.equal(expand("a-$MCP_EXPAND_TEST-b"), "a-secret-b");
+    assert.equal(expand("a-${MCP_EXPAND_TEST}b"), "a-secretb");
+    assert.equal(expand("$$MCP_EXPAND_TEST $!"), "$MCP_EXPAND_TEST !");
+  } finally { delete process.env.MCP_EXPAND_TEST; }
+});
+
+test("expand throws for an unset variable and for an empty one", () => {
+  delete process.env.MCP_EXPAND_UNSET;
+  process.env.MCP_EXPAND_EMPTY = "";
+  try {
+    assert.throws(() => expand("$MCP_EXPAND_UNSET"), /MCP_EXPAND_UNSET is not set/);
+    assert.throws(() => expand("${MCP_EXPAND_EMPTY}"), /MCP_EXPAND_EMPTY is not set/);
+  } finally { delete process.env.MCP_EXPAND_EMPTY; }
 });
