@@ -13,6 +13,7 @@ import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { codemodeAgent, codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { projectRules } from "@minhtri2710/pi-durable-shared/project-rules";
+import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
@@ -603,7 +604,7 @@ export default function (pi: ExtensionAPI) {
   };
   flushUsageHere = (runtime) => flushDurableUsage(runtime, pi, "teamwork");
   pi.registerTool({
-    name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema,
+    name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema, prepareArguments: parseJsonStringArguments(RoleSchema),
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(params.name)) throw new Error("Role names must use letters, digits, _ or -");
       if (DEFAULT_ROLES.has(params.name)) throw new Error(`"${params.name}" is a built-in role; choose another name`);
@@ -620,7 +621,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema,
+    name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
     promptGuidelines: ["Use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done."],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       if (params.mode === "single" && params.tasks.length !== 1) throw new Error("Single mode requires exactly one task");
