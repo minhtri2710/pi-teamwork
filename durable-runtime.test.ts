@@ -4,6 +4,14 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
+import { tmpdir as agentTmp } from "node:os";
+import { join as agentJoin } from "node:path";
+
+// Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
+const AGENT_DIR = mkAgentDir(agentJoin(agentTmp(), "agent-dir-"));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+process.once("exit", () => rmAgentDir(AGENT_DIR, { recursive: true, force: true }));
 
 const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
@@ -584,7 +592,7 @@ test("an answer that stood without passing review or tests carries its guard war
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
-test("a role may list an MCP tool of a server the user allowed for workers, and unlisted servers' tools are refused", async () => {
+test("a role may list an MCP tool of a server defined in mcp.json, and tools of undefined servers are refused", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -593,7 +601,6 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
   const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "node_modules", "@minhtri2710", "pi-durable-shared", "src", "mcp-fixture-server.mjs")] } } }));
-  writeFileSync(join(dir, "pi-worker-mcp.json"), JSON.stringify({ servers: ["fixture"] }));
   await closeWorkerMcp();
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
