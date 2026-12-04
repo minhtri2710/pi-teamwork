@@ -614,8 +614,10 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
 
 test("an async workflow started before a /reload delivers its result through the instance that took over", async () => {
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const { loadTwice } = await import("pi-durable-shared/testing");
+  const [olderModule, newerModule] = await loadTwice<typeof import("./index.ts")>(new URL("./index.ts", import.meta.url).href);
   const activate = async (tag: string) => {
-    const { default: teamwork } = await import(`./index.ts?${tag}`);
+    const teamwork = (tag === "before-reload" ? olderModule : newerModule).default;
     const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
     teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
     return { on, tools, sent };
