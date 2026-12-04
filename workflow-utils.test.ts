@@ -3,6 +3,11 @@ import test from "node:test";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
 
+test("a workflow with a task still running is never prunable, whatever its status", () => {
+  for (const status of ["failed", "cancelled", "done"] as const) assert.equal(prunable({ status, tasks: [{ status: "done" }, { status: "running" }] }), false, status);
+  assert.equal(prunable({ status: "failed", tasks: [{ status: "done" }, { status: "aborted" }] }), true);
+});
+
 test("a workflow is prunable only when it is over, and an async one only once its result was reported", () => {
   for (const status of ["running", "cancelling"] as const) {
     assert.equal(prunable({ status }), false, status);
@@ -110,6 +115,8 @@ test("the checklist shows running workflows' tasks with their state and cuts a l
   assert.equal(lines.at(-1), "  ⋮ 4 more");
   assert.deepEqual(checklist([workflows[1]]), []);
   assert.equal(brief("Repos: /Users/me/Work/pi-swarm and ~/x/pi-schedule.\n Fix ./src/a.ts"), "Repos: pi-swarm and pi-schedule. Fix a.ts");
+  assert.equal(brief("Edit src/foo/bar.ts and (docs/x.md)"), "Edit bar.ts and (x.md)");
+  assert.equal(brief("See https://example.com/a/b/c.html and the a/b/c.ts"), "See https://example.com/a/b/c.html and the c.ts");
 });
 
 test("a task's model comes from the task, else its role, else the session", () => {

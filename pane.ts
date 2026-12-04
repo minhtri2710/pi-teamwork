@@ -66,7 +66,12 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         body = lines.flatMap((line) => line.split("\n"));
         bodyOf = id;
         tui.requestRender();
-      }).catch(() => {}).finally(() => {
+      }).catch((error) => {
+        if (closed || id !== selectedId) return;
+        body = [`Could not load the detail: ${error instanceof Error ? error.message : String(error)}`];
+        bodyOf = id;
+        tui.requestRender();
+      }).finally(() => {
         loading = false;
         const rerun = again || id !== selectedId;
         again = false;
@@ -87,7 +92,11 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         if (approving !== undefined && selected()?.parked[0]?.taskId !== approving) { approving = undefined; scroll = 0; }
         loadDetail();
         tui.requestRender();
-      }).catch(() => {}).finally(() => {
+      }).catch((error) => {
+        if (closed) return;
+        note = `Reload failed: ${error instanceof Error ? error.message : String(error)}`;
+        tui.requestRender();
+      }).finally(() => {
         reloading = false;
         if (reloadAgain && !closed) { reloadAgain = false; reload(); }
       });

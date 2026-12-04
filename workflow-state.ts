@@ -6,8 +6,10 @@ export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "ru
  * runs in the background, already reported to the model. A running or cancelling workflow still has jobs to settle, and an
  * async one not yet `notified` would lose its result if dropped, since the follow-up reads it from the list.
  */
-export function prunable(workflow: Pick<WorkflowState, "status"> & { async?: boolean; notified?: boolean }) {
+export function prunable(workflow: Pick<WorkflowState, "status"> & { tasks?: readonly Pick<WorkflowTask, "status">[]; async?: boolean; notified?: boolean }) {
   if (workflow.status === "running" || workflow.status === "cancelling") return false;
+  // A failed or cancelled workflow can still have a task whose job has not settled.
+  if (workflow.tasks?.some((task) => task.status === "running")) return false;
   return !workflow.async || workflow.notified === true;
 }
 
@@ -72,7 +74,8 @@ const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "â—
  * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
  */
 /** One line of a task: paths by their last segment, so the line says what the task does; the widget cuts it to the screen. */
-export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(?:~|\.{0,2})?(?:\/[^\s/]+)+\/([^\s/]+)/g, "$1");
+// A path starts at a token boundary (the text's start, whitespace or an opening bracket or quote), so a URL is left whole.
+export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s("'\[{=])(?:~|\.{0,2})?(?:\/?[^\s/:("'\[\{=]+\/)+([^\s/]+)/g, (match, lead: string, name: string, offset: number, text: string) => /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text.slice(offset + lead.length)) ? match : lead + name);
 
 export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] })[], approval: (workflowId: string, index: number) => boolean = () => false, max = 7): string[] {
   const lines: string[] = [];
