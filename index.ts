@@ -9,11 +9,11 @@ import { execFile } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
-import { SearchTools } from "./search-tools.ts";
-import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "./mcp-tools.ts";
-import { codemodeAgent, codemodeOf, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "./worker-codemode.ts";
-import { projectRules } from "./project-rules.ts";
-import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "./durable-runtime.ts";
+import { SearchTools } from "pi-durable-shared/search-tools";
+import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "pi-durable-shared/mcp-tools";
+import { codemodeAgent, codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "pi-durable-shared/worker-codemode";
+import { projectRules } from "pi-durable-shared/project-rules";
+import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
@@ -714,6 +714,7 @@ export default function (pi: ExtensionAPI) {
     if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(sid, await openRuntime(ctx));
   });
   pi.on("session_start", (_event, ctx) => {
+    configureWorkerCodemode(codemodeOf(pi.getSettings() as any));
     const sid = ctx.sessionManager.getSessionId();
     ended.delete(sid);
     void resumeJobs(ctx).then(async () => {

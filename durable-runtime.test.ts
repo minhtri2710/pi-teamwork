@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "pi-durable-shared/durable-runtime";
 
 const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
@@ -14,21 +14,6 @@ function context(sessionId: string) {
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" },
   } as any;
 }
-
-test("no-session runtime uses memory storage and shares concurrent opens", async () => {
-  const ctx = context(`memory-${crypto.randomUUID()}`);
-  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-test"), false);
-  const [first, second] = await Promise.all([
-    getDurableRuntime(ctx, "pi-teamwork-test"),
-    getDurableRuntime(ctx, "pi-teamwork-test"),
-  ]);
-  assert.equal(first.harness, second.harness);
-  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-test"), true);
-  await first.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 7; }, BACKGROUND_CONTEXT);
-  assert.equal((await second.harness.snapshot(TestState, BACKGROUND_CONTEXT))?.value, 7);
-  await closeDurableRuntime(ctx, "pi-teamwork-test");
-  assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-test"), false);
-});
 
 test("waitForWorkflow resolves on the committed change, and stops on abort", async () => {
   const { Workflows, waitForWorkflow } = await import("./index.ts");
@@ -150,14 +135,14 @@ test("a role defined in a fresh session is found by the next workflow", async ()
 // rg and fd as Pi's tools find them: on PATH or in Pi's own bin, which only Pi's tools download.
 const searchBinaries = ["rg", "fd"].every((name) => [...(process.env.PATH ?? "").split(":"), `${process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME}/.pi/agent`}/bin`].some((dir) => dir && existsSync(`${dir}/${name}`)));
 test("roles may list the read-only grep and find tools, which search without a shell", { skip: searchBinaries ? false : "rg and fd are not installed" }, async () => {
-  const { SearchTools } = await import("./search-tools.ts");
+  const { SearchTools } = await import("pi-durable-shared/search-tools");
   const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
   const tool = (name: string) => SearchTools.tools!.find((item) => item.name === name)! as any;
   const api = { env: new NodeExecutionEnv({ cwd: process.cwd() }) } as any;
   const text = async (name: string, args: object) => (await tool(name).execute(args, api, BACKGROUND_CONTEXT)).output[0].text as string;
   assert.match(await text("grep", { pattern: "roles may list the read-only", glob: "*.test.ts" }), /durable-runtime\.test\.ts:\d+:/);
   assert.equal(await text("grep", { pattern: "$(touch pwned)", fixed: true, path: "README.md" }), "(no matches)");
-  assert.match(await text("find", { pattern: "^search-tools\\.ts$" }), /search-tools\.ts/);
+  assert.match(await text("find", { pattern: "^package\\.json$" }), /package\.json/);
   // A failed search is an error, for fd (which exits 1 on a bad pattern or path) as for rg (which exits 2).
   for (const [name, args] of [["find", { pattern: "[" }], ["find", { pattern: "x", path: "/nonexistent-dir-teamwork" }], ["grep", { pattern: "[" }]] as const) {
     assert.equal((await tool(name).execute(args, api, BACKGROUND_CONTEXT)).isError, true, `${name} ${JSON.stringify(args)}`);
@@ -603,11 +588,11 @@ test("a role may list an MCP tool of a server the user allowed for workers, and 
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { closeWorkerMcp } = await import("./mcp-tools.ts");
+  const { closeWorkerMcp } = await import("pi-durable-shared/mcp-tools");
   const { default: teamwork, Workflows } = await import("./index.ts");
   const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] } } }));
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "node_modules", "pi-durable-shared", "src", "mcp-fixture-server.mjs")] } } }));
   writeFileSync(join(dir, "pi-worker-mcp.json"), JSON.stringify({ servers: ["fixture"] }));
   await closeWorkerMcp();
   const tools: Record<string, any> = {};
