@@ -6,9 +6,26 @@ export function assistantText(entry: EntryRecord | undefined): string {
   return text || "(no assistant output)";
 }
 
-/** What an entry says, for a transcript: message text of any role, or a guards note's text. */
+/** What an entry says, for a transcript: message text of any role, tool/codemode call summaries, or a guards note's text. */
 export function entryText(entry: Pick<EntryRecord, "model" | "data">): string {
-  const messages = (entry.model ?? []).flatMap((message) => typeof message.content === "string" ? [message.content] : message.content.flatMap((part) => part.type === "text" ? [part.text] : part.type === "toolCall" ? [`-> ${part.name} ${JSON.stringify(part.arguments).slice(0, 200)}`] : []));
+  const messages = (entry.model ?? []).flatMap((message) => {
+    if (message.role === "toolResult" && message.toolName === "codemode") {
+      const rows = (message.details as { calls?: { name?: unknown; status?: unknown }[] } | undefined)?.calls;
+      if (rows?.length) {
+        const summary = rows.map((row) => `${String(row.name ?? "tool")}:${String(row.status ?? "done")}`).join(", ").slice(0, 200);
+        return [`[codemode: ${summary}]`];
+      }
+    }
+    if (typeof message.content === "string") return [message.content];
+    return message.content.flatMap((part) => {
+      if (part.type === "text") return [part.text];
+      if (part.type === "toolCall") {
+        const argText = JSON.stringify((part as { arguments?: unknown }).arguments ?? {}) ?? "";
+        return [`-> ${part.name} ${argText.slice(0, 200)}`];
+      }
+      return [];
+    });
+  });
   const note = (entry.data as { text?: unknown } | undefined)?.text;
   return [...messages, ...typeof note === "string" ? [note] : []].join("\n");
 }

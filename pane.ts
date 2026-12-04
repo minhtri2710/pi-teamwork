@@ -93,7 +93,9 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
       });
     };
     const unsubscribe = source.subscribe(reload);
-    const timer = setInterval(loadDetail, DETAIL_MS);
+    const timer = setInterval(() => {
+      if (!closed && selected()?.active && approving === undefined) loadDetail();
+    }, DETAIL_MS);
     rebuild();
     loadDetail();
     // The rows the command is shown in, as the last render had them: a page of a command is that many rows, no more.
@@ -107,7 +109,7 @@ export async function openTeamworkPane(ctx: ExtensionContext, source: PaneSource
         const current = selected();
         const waiting = workflows.reduce((count, workflow) => count + workflow.parked.length, 0);
         // A closed frame like /bg's, so the transcript behind the overlay never shows at its sides.
-        const inner = Math.max(10, width - 4);
+        const inner = Math.max(1, width - 4);
         const border = (text: string) => theme.fg("borderAccent", text);
         const row = (text: string) => `${border("│")} ${truncateToWidth(text, inner, "…", true)} ${border("│")}`;
         const rule = (label = "") => border(`├${label ? `─ ${label} ` : ""}${"─".repeat(Math.max(0, inner + 2 - (label ? visibleWidth(label) + 3 : 0)))}┤`);
