@@ -17,7 +17,8 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, syncWorkerMcpExtensions, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, chainContext, entryText, guardNotes, parseModel, peerInstructions, peerNames, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
+import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 
@@ -26,7 +27,8 @@ const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; role: string; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; output?: string; error?: string; guardNote?: string };
 type Task = { role: string; task: string; instructions: string; tools: string[]; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; jobId?: string; output?: string; error?: string; guardNote?: string };
-type Workflow = { id: string; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; error?: string };
+export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
+type Workflow = { messages?: PeerMessage[]; id: string; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; error?: string };
 type Role = { instructions: string; tools: string[]; model?: string; thinking?: ModelThinkingLevel };
 export type WorkflowsState = { jobs: Job[]; workflows: Workflow[]; roles?: Record<string, Role> } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "teamwork.workflows", version: 1, scope: "session", initial: () => ({ jobs: [], workflows: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
@@ -52,7 +54,7 @@ let retired = false;
 const isCurrent = () => !retired && (globalThis as Record<symbol, unknown>)[INSTANCE] === instance;
 // Teamwork's drive scheduling rides on the runtime object but is teamwork's own concern, so the shared DurableRuntime
 // type does not carry it; the members stay optional, so a plain DurableRuntime remains assignable.
-type DrivableRuntime = DurableRuntime & { drive?: Promise<void>; requestDrive?: () => Promise<void>; deliverAsync?: () => void; flushUsage?: () => Promise<void> };
+type DrivableRuntime = DurableRuntime & { messaging?: Messaging; drive?: Promise<void>; requestDrive?: () => Promise<void>; deliverAsync?: () => void; flushUsage?: () => Promise<void> };
 // Called when a workflow's last task settles or a cancel finishes, to deliver async results. It rides on the runtime like
 // requestDrive, set by whichever instance opened it last, so a settle that began before a /reload reaches the live instance.
 const afterSettle = (runtime: DurableRuntime) => (runtime as DrivableRuntime).deliverAsync?.();
@@ -203,7 +205,7 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
     await conversation.commit((tx) => record(tx, task.resume!), BACKGROUND_CONTEXT);
   } else {
     const picked = await selectWorkerTools(task.tools), code = codemodeAgent(workflow.codemode);
-    await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, tools: [...picked, ...code.tools], ...code.agent, extensions: { remove: [...unusedExtensions((await workerMcp()).extensions, picked), ...code.agent.extensions?.remove ?? []] }, instructions: task.instructions, compaction: workflow.compaction ?? null }, init: async (tx, conversationId) => {
+    await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, tools: [...picked, ...code.tools, ...(workflow.mode === "parallel" && workflow.tasks.length > 1 && (runtime as DrivableRuntime).messaging ? [(runtime as DrivableRuntime).messaging!.tool] : [])], ...code.agent, extensions: { remove: [...unusedExtensions((await workerMcp()).extensions, picked), ...code.agent.extensions?.remove ?? []] }, instructions: task.instructions, compaction: workflow.compaction ?? null }, init: async (tx, conversationId) => {
     await record(tx, conversationId, async () => { await guardInit?.(tx, conversationId); });
   } }, BACKGROUND_CONTEXT);
   }
@@ -304,10 +306,14 @@ async function openRuntime(ctx: ExtensionContext) {
   const hadRuntime = s.runtime !== undefined;
   holdWorkerMcp(holder(ctx)); holdWorkerCodemode(holder(ctx));
   let runtime: DrivableRuntime;
+  const messaging = createMessaging(Workflows);
   try {
     const [mcpResult, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
     if (ended.has(sid)) throw new Error("Durable teamwork runtime closed");
-    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, SearchTools, ...mcpResult.extensions, workerCodemode(), ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
+    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, SearchTools, ...mcpResult.extensions, workerCodemode(), messaging.extension, ...(guards()?.extensions("teamwork") ?? [])] as Extension<ToolRegistration>[]);
+    // The runtime that is kept keeps the tool its workers were given, and that tool learns the runtime.
+    runtime.messaging ??= messaging;
+    runtime.messaging.ref.value = runtime;
     // A shutdown that ran meanwhile closed it: a closed runtime is not driven.
     if (!isOpen(ctx, "pi-teamwork", runtime)) throw new Error("Durable teamwork runtime closed");
   } catch (error) {
@@ -416,7 +422,7 @@ export async function uncommittedWork(cwd: string): Promise<string[]> {
 
 /** What a workflow's tasks are doing: status, a parked approval, the last tool call and when the worker last wrote. */
 export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>) {
-  const lines = [`Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.error ? ` · ${workflow.error}` : ""} · ${queueLine(state)}`];
+  const lines = [`Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.error ? ` · ${workflow.error}` : ""} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}`];
   for (const [index, task] of workflow.tasks.entries()) {
     const job = state.jobs.find((item) => item.id === task.jobId);
     const approvals = job && task.status === "running" ? parked.get(job.conversationId) ?? [] : [];
@@ -533,7 +539,8 @@ const withDirty = (report: string, dirty: readonly string[]) => `${report}${dirt
 
 /** A workflow's tasks as the report the model reads: each one's state, branch, guard warning and output. */
 function reportOf(workflow: Readonly<Workflow>) {
-  return workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.guardNote ? `\n[guard warning: ${task.guardNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n");
+  const exchanged = workflow.messages?.length ? `\n\n${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"} exchanged.` : "";
+  return workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.guardNote ? `\n[guard warning: ${task.guardNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -617,7 +624,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
-    promptGuidelines: ["Use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done. A task may set tools to give a worker exactly what it needs, e.g. add mcp__<server>__* for a whole MCP server."],
+    promptGuidelines: ["Use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done. A task may set tools to give a worker exactly what it needs, e.g. add mcp__<server>__* for a whole MCP server.", "Choose teamwork_workflow to hand out one level of independent or chained tasks and get the results back (workers of a parallel workflow can message each other with teamwork_message while they run); for long-lived workers that coordinate on a board use swarm, and for one multi-step change with verification use orchestrator_plan."],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       if (params.mode === "single" && params.tasks.length !== 1) throw new Error("Single mode requires exactly one task");
       if ((params.review || params.testCommand?.trim()) && !guards()) throw new Error("review and testCommand need the pi-guards extension; install it with pi install, then restart Pi");
@@ -646,6 +653,7 @@ export default function (pi: ExtensionAPI) {
           tasks[index].instructions += `\n\nYour working directory is an isolated git worktree on branch ${tree.branch}. Commit your changes there; the parent merges them.`;
         }
       } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
+      if (params.mode === "parallel" && tasks.length > 1) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
       const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running" };
       return await launch(runtime, workflow, trees, signal, onUpdate);
     },

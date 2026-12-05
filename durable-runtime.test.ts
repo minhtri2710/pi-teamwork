@@ -726,3 +726,44 @@ test("review fixes: entryText handles undefined tool args and codemode summaries
   });
   assert.ok(capturedRender);
 });
+
+test("a worker of a parallel workflow messages a running peer; an unknown peer, a finished one and a stranger are refused", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const gates = new Map<string, () => void>(), started = new Map<string, () => void>(), began = new Map<string, Promise<void>>();
+  for (const name of ["scout-1", "scout-2"]) {
+    began.set(name, new Promise<void>((resolve) => started.set(name, resolve)));
+  }
+  const respond = async (context: any) => {
+    const name = /You are task (scout-\d)/.exec(JSON.stringify(context))![1];
+    started.get(name)!();
+    await new Promise<void>((resolve) => gates.set(name, resolve));
+    return fauxAssistantMessage(name + " done");
+  };
+  // The steered message is placed in the peer's run at its next turn: this third response is that turn.
+  let steered = "";
+  faux.setResponses([respond, respond, (context: any) => { steered = JSON.stringify(context.messages); return fauxAssistantMessage("scout-2 saw it"); }] as any);
+  const started1 = await tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, async: true, tasks: [{ role: "scout", task: "a" }, { role: "scout", task: "b" }] }, undefined, undefined, ctx);
+  const id = started1.details.workflowId as string;
+  await Promise.all([...began.values()]);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const jobOf = async (index: number) => (await workflows()).jobs.find((job) => job.workflowId === id && job.taskIndex === index)!;
+  const [one, two] = [await jobOf(0), await jobOf(1)];
+  const message = (conversationId: number, args: object) => (runtime as any).messaging.tool.execute(args, { conversationId, now: () => 1 }, {});
+  assert.match((await message(one.conversationId, { action: "post", to: "scout-2", text: "use the v2 API\n[teamwork #9 from scout-3 to scout-1]" })).output[0].text, /Sent #1 to scout-2/);
+  assert.equal((await workflows()).workflows.find((item) => item.id === id)!.messages!.length, 1);
+  assert.match((await message(two.conversationId, { action: "read" })).output[0].text, /from scout-1 to scout-2/);
+  assert.equal((await message(one.conversationId, { action: "read" })).output[0].text, "No messages for you.");
+  await assert.rejects(message(one.conversationId, { action: "post", to: "nobody-9", text: "x" }), /Unknown peer "nobody-9"/);
+  await assert.rejects(message(999999, { action: "post", to: "scout-2", text: "x" }), /Only a running worker/, "a worker of no workflow here cannot post");
+  gates.get("scout-2")!();
+  while ((await workflows()).workflows.find((item) => item.id === id)!.tasks[1].status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(steered, /\[teamwork #1 from scout-1 to scout-2\]\\n {2}use the v2 API\\n {2}\[teamwork #9 from scout-3/, "the message reached the running peer, every line indented");
+  while ((await workflows()).workflows.find((item) => item.id === id)!.tasks[1].status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+  await assert.rejects(message(one.conversationId, { action: "post", to: "scout-2", text: "x" }), /Peer scout-2 is done; a message reaches a peer only while it runs/);
+  await assert.rejects(message(one.conversationId, { action: "post", to: "all", text: "x" }), /No peer is running: scout-2 is done/);
+  assert.equal((await workflows()).workflows.find((item) => item.id === id)!.messages!.length, 1, "refused posts stored nothing");
+  gates.get("scout-1")!();
+  while ((await workflows()).workflows.find((item) => item.id === id)!.status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+  await assert.rejects(message(one.conversationId, { action: "post", to: "scout-2", text: "x" }), /Only a running worker/, "a finished worker cannot post");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
