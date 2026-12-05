@@ -1,5 +1,14 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 
+/**
+ * The extensions none of whose tools are in `picked`. pi-durable lists the namespace of every selected extension in a
+ * worker's codemode prompt section, tools or not, so a worker is given only the MCP servers it can call.
+ */
+export function unusedExtensions<E extends { tools?: readonly { name: string }[] }>(extensions: readonly E[], picked: readonly { name: string }[]): E[] {
+  const names = new Set(picked.map((tool) => tool.name));
+  return extensions.filter((extension) => !(extension.tools ?? []).some((tool) => names.has(tool.name)));
+}
+
 /** The text of every assistant message of an entry: a run's answer entry may hold several. */
 export function assistantText(entry: EntryRecord | undefined): string {
   const text = (entry?.model ?? []).flatMap((message) => message.role === "assistant" ? message.content.filter((part) => part.type === "text").map((part) => part.text) : []).join("\n");

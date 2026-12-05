@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
+
+test("only the MCP extensions with none of the task's tools are unused, so their namespaces stay out of the worker's prompt", () => {
+  const devin = { name: "devin", tools: [{ name: "mcp__devin__a" }] }, semble = { name: "semble", tools: [{ name: "mcp__semble__search" }, { name: "mcp__semble__find_related" }] }, empty = { name: "empty", tools: [] };
+  assert.deepEqual(unusedExtensions([devin, semble, empty], [{ name: "read" }]), [devin, semble, empty]);
+  assert.deepEqual(unusedExtensions([devin, semble, empty], [{ name: "read" }, { name: "mcp__semble__find_related" }]), [devin, empty]);
+});
 
 test("a workflow with a task still running is never prunable, whatever its status", () => {
   for (const status of ["failed", "cancelled", "done"] as const) assert.equal(prunable({ status, tasks: [{ status: "done" }, { status: "running" }] }), false, status);

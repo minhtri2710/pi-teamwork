@@ -607,10 +607,19 @@ test("a role may list an MCP tool of a server defined in mcp.json, and tools of 
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
   try {
     await tools.teamwork_define_role.execute("id", { name: "looker", instructions: "look", tools: ["read", "mcp__fixture__echo"] }, undefined, undefined, ctx);
-    await assert.rejects(tools.teamwork_define_role.execute("id", { name: "other", instructions: "x", tools: ["mcp__nothere__echo"] }, undefined, undefined, ctx), /Role tools must be selected from .*mcp__fixture__echo/);
+    await assert.rejects(tools.teamwork_define_role.execute("id", { name: "other", instructions: "x", tools: ["mcp__nothere__echo"] }, undefined, undefined, ctx), /Tools must be selected from .*mcp__fixture__echo/);
+    // A task's own tools replace the role's, mcp__<server>__* expands to the server's tools, and an unknown name or empty server fails before anything starts.
+    await tools.teamwork_define_role.execute("id", { name: "wide", instructions: "x", tools: ["mcp__fixture__*"] }, undefined, undefined, ctx);
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "looker", task: "t", tools: ["nope"] }] }, AbortSignal.abort(), undefined, ctx), /Tools must be selected from/);
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "looker", task: "t", tools: ["mcp__nothere__*"] }] }, AbortSignal.abort(), undefined, ctx), /MCP server "nothere" has no connected tools/);
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, tasks: [{ role: "looker", task: "t", tools: ["grep"] }, { role: "wide", task: "t", tools: ["mcp__fixture__*"] }] }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
     await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "looker", task: "t" }] }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
     const runtime = await getDurableRuntime(ctx, "pi-teamwork");
-    assert.deepEqual((await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0].tasks[0].tools, ["read", "mcp__fixture__echo"]);
+    const stored = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows;
+    const first = stored.find((item: any) => item.tasks.length === 1)!, second = stored.find((item: any) => item.tasks.length === 2)!;
+    assert.deepEqual(first.tasks[0].tools, ["read", "mcp__fixture__echo"]);
+    assert.deepEqual(second.tasks[0].tools, ["grep"]);
+    assert.ok(second.tasks[1].tools.length > 0 && second.tasks[1].tools.every((name: string) => name.startsWith("mcp__fixture__")) && second.tasks[1].tools.includes("mcp__fixture__echo"));
   } finally {
     await closeDurableRuntime(ctx, "pi-teamwork");
     await closeWorkerMcp();
