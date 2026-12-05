@@ -16,5 +16,7 @@ test("the published pi-guards host provides every member teamwork's copy of the 
   guards({ on: () => {}, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} });
   const host = (globalThis as Record<symbol, Record<string, unknown>>)[Symbol.for("pi-guards.host")];
   assert.equal(conformance, true);
-  for (const member of ["version", "extensions", "init", "opened", "closed", "pending", "subscribe", "decide", "watch"]) assert.ok(member in host, member);
+  // A host may declare the prefixes of the automated user messages it sends; the published host takes them.
+  assert.equal((host.extensions as Function)("contract", { untrustedPrefixes: ["[teamwork gate] "] }).length > 0, true);
+  for (const member of ["version", "extensions", "opened", "closed", "pending", "subscribe", "decide", "watch"]) assert.ok(member in host, member);
 });

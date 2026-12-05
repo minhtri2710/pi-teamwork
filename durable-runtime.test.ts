@@ -42,24 +42,26 @@ test("waitForWorkflow resolves on the committed change, and stops on abort", asy
   await closeDurableRuntime(ctx, "pi-teamwork-test");
 });
 
-test("review and testCommand are refused without pi-guards, and its guards join workers when it is installed", async () => {
-  const { default: teamwork } = await import("./index.ts");
-  const key = Symbol.for("pi-guards.host");
-  const tools: Record<string, any> = {};
-  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
-  const run = (params: object) => tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }], ...params }, AbortSignal.abort(), undefined, ctx);
-  delete (globalThis as any)[key];
-  await assert.rejects(run({ review: true }), /pi-guards/);
-  await assert.rejects(run({ testCommand: "npm test" }), /pi-guards/);
-  const opened: string[] = [];
-  (globalThis as any)[key] = { version: 1, extensions: () => [], init: () => undefined, opened: (host: string) => opened.push(host), closed: () => {}, pending: () => [], subscribe: () => () => {}, decide: async () => "not_found", watch: () => () => {} };
-  await assert.rejects(run({ review: true }), /continues in the background/);
-  assert.deepEqual([...new Set(opened)], ["teamwork"]);
-  delete (globalThis as any)[key];
+test("review and testCommand work without pi-guards, and reviewModel and reviewThinking are checked before anything is stored", async () => {
+  const { tools, ctx, workflows, faux, fauxAssistantMessage } = await fauxSession();
+  delete (globalThis as any)[Symbol.for("pi-guards.host")];
+  const run = (params: object) => tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }], ...params }, undefined, undefined, ctx);
+  await assert.rejects(run({ reviewModel: "a/b" }), /reviewModel needs review: true/);
+  await assert.rejects(run({ reviewThinking: "high" }), /reviewThinking needs review: true/);
+  const noAuth = { ...ctx, modelRegistry: { ...ctx.modelRegistry, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" } };
+  await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "single", review: true, reviewModel: "nokey/m", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, noAuth), /Model is unknown or unauthenticated: nokey\/m/);
+  await assert.rejects(run({ review: true, reviewModel: "no-slash" }), /Model is unknown or unauthenticated: no-slash/);
+  assert.equal((await workflows())?.workflows.length ?? 0, 0, "a refused call stores no workflow");
+  faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage("APPROVE")]);
+  const result = await run({ review: true, testCommand: "exit 0" });
+  assert.equal(result.details.status, "done");
+  const stored = (await workflows()).workflows[0]!;
+  assert.equal(stored.review, true);
+  assert.equal(stored.testCommand, "exit 0");
+  assert.match(stored.tasks[0]!.instructions, /Do not weaken, skip, comment out or delete any test/);
+  assert.match(stored.tasks[0]!.instructions, /by running exit 0 and by a reviewer/);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
-
 test("cancel aborts every job at once, so a long tool call holds no other worker's abort", async () => {
   const { Workflows, cancelWorkflows } = await import("./index.ts");
   const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
@@ -565,33 +567,15 @@ test("an async workflow that did not finish reports a stopped worker's uncommitt
   } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await rm(repo, { recursive: true, force: true }); }
 });
 
-test("an answer that stood without passing review or tests carries its guard warning into the report", async () => {
+test("an answer that stood without passing a gate carries its gate warning into the report", async () => {
   const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
-  const { defineEntry } = await import("@earendil-works/pi-durable");
-  const GuardNote = defineEntry<{ text: string }>("guards.note");
-  // pi-guards appends its note after the answer entry; a host whose init does the same, once the worker has answered.
-  const key = Symbol.for("pi-guards.host");
-  (globalThis as any)[key] = { version: 1, extensions: () => [], init: () => undefined, opened: () => {}, closed: () => {}, pending: () => [], subscribe: () => () => {}, decide: async () => "not_found", watch: () => () => {} };
-  faux.setResponses([fauxAssistantMessage("answer")]);
-  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
-  const create = runtime.harness.createConversation.bind(runtime.harness), submission = runtime.harness.submission.bind(runtime.harness);
-  let worker: any;
-  runtime.harness.createConversation = async (options: any, context: any) => (worker = await create(options, context));
-  // As pi-guards does: the note is appended after the answer, and only then does the submission settle.
-  (runtime.harness as any).submission = async (id: any, context: any) => {
-    const found = await submission(id, context);
-    if (!found) return found;
-    const wait = found.wait.bind(found);
-    (found as any).wait = async (inner: any) => { const settled = await wait(inner); await worker.commit(async (tx: any) => { await tx.appendEntry(GuardNote, worker.id, { data: { text: "tests still failing" } }); }, BACKGROUND_CONTEXT); return settled; };
-    return found;
-  };
-  const result = await Promise.race([tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx), new Promise((_, reject) => setTimeout(() => reject(new Error("test timed out")), 8000))]) as any;
-  delete (globalThis as any)[key];
+  delete (globalThis as any)[Symbol.for("pi-guards.host")];
+  faux.setResponses([fauxAssistantMessage("answer"), fauxAssistantMessage("no verdict at all")]);
+  const result = await Promise.race([tools.teamwork_workflow.execute("id", { mode: "single", review: true, tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx), new Promise((_, reject) => setTimeout(() => reject(new Error("test timed out")), 8000))]) as any;
   assert.equal(result.details.status, "done");
-  assert.match(result.content[0].text, /\[guard warning: tests still failing\]/);
+  assert.match(result.content[0].text, /\[gate warning: UNVERIFIED: the reviewer gave no verdict; the answer stands\.\]/);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
-
 test("a role may list an MCP tool of a server defined in mcp.json, and tools of undefined servers are refused", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

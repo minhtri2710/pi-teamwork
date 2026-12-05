@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText, chainContext, entryText, guardNotes, parseModel, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, chainContext, entryText, gateNotes, parseModel, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
 
 test("only the MCP extensions with none of the task's tools are unused, so their namespaces stay out of the worker's prompt", () => {
@@ -47,9 +47,9 @@ test("a chain step sees every earlier output by role, cut to the budget with the
   assert.match(chainContext([big("a", 5), big("b", 5), big("c", 5)], 10, 10), /### 2\. b\n\(omitted: context budget\)/);
 });
 
-test("guard notes after an answer are joined, and a transcript line shows messages, tool calls and notes", () => {
-  assert.equal(guardNotes([{ kind: "model", data: undefined }]), undefined);
-  assert.equal(guardNotes([{ kind: "guards.note", data: { text: "tests still failing" } }, { kind: "guards.note", data: { text: "review limit" } }, { kind: "guards.note", data: {} }]), "tests still failing; review limit");
+test("gate notes after an answer are joined, and a transcript line shows messages, tool calls and notes", () => {
+  assert.equal(gateNotes([{ kind: "model", data: undefined }]), undefined);
+  assert.equal(gateNotes([{ kind: "teamwork.gate.note", data: { text: "tests still failing" } }, { kind: "teamwork.gate.note", data: { text: "review limit" } }, { kind: "teamwork.gate.note", data: {} }, { kind: "guards.note", data: { text: "pi-guards' own" } }]), "tests still failing; review limit");
   assert.equal(entryText({ model: [{ role: "assistant", content: [{ type: "text", text: "hi" }, { type: "toolCall", id: "1", name: "read", arguments: { path: "a" } }] }, { role: "user", content: "go" }] } as any), 'hi\n-> read {"path":"a"}\ngo');
   assert.equal(entryText({ data: { text: "note" } }), "note");
 });

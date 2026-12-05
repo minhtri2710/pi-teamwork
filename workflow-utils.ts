@@ -40,9 +40,9 @@ export function entryText(entry: Pick<EntryRecord, "model" | "data">): string {
   return [...messages, ...typeof note === "string" ? [note] : []].join("\n");
 }
 
-/** The `guards.note` texts among the entries that follow an answer, joined; undefined when the answer stood as a pass. */
-export function guardNotes(entries: readonly Pick<EntryRecord, "kind" | "data">[]): string | undefined {
-  const notes = entries.filter((entry) => entry.kind === "guards.note").map((entry) => (entry.data as { text?: unknown } | undefined)?.text).filter((text): text is string => typeof text === "string" && text.length > 0);
+/** The `teamwork.gate.note` texts among the entries that follow an answer, joined; undefined when the answer stood as a pass. */
+export function gateNotes(entries: readonly Pick<EntryRecord, "kind" | "data">[]): string | undefined {
+  const notes = entries.filter((entry) => entry.kind === "teamwork.gate.note").map((entry) => (entry.data as { text?: unknown } | undefined)?.text).filter((text): text is string => typeof text === "string" && text.length > 0);
   return notes.length ? notes.join("; ") : undefined;
 }
 

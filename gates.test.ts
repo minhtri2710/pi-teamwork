@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import test from "node:test";
+import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
+import type { JsonObject } from "@earendil-works/pi-durable";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
+import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { Type } from "typebox";
+import { bashMayWrite, createGatesExtension, gateInit, isTestFile, revision, type GateConfig } from "./gates.ts";
+import { gateNotes } from "./workflow-utils.ts";
+
+const Fake = defineExtension({
+  name: "fake-tools",
+  tools: [
+    defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "ok" }] }) }),
+    defineTool({ name: "edit", description: "edit", parameters: Type.Object({ path: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "edited" }] }) }),
+  ],
+});
+const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+/** A harness with only these gates and a fake edit tool, as a teamwork Harness without pi-guards. */
+async function setup(responses: FauxResponseStep[]) {
+  const faux = fauxProvider(), models = createModels(), gates = createGatesExtension();
+  models.setProvider(faux.provider);
+  faux.setResponses(responses);
+  const registry = createRegistry();
+  registry.install(Fake);
+  registry.install(gates);
+  const harness = await Harness.open(new MemoryStorage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd: tmpdir() }) }, C);
+  harness.resume();
+  const model = faux.getModel();
+  const worker = (config: GateConfig = {}) => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [Fake, gates] }, init: gateInit(config) }, C);
+  return { harness, worker, faux, model };
+}
+const transcript = async (harness: Harness, id: number) => JSON.stringify((await (await harness.conversation(id as never, C))!.context(C)).messages);
+const notesOf = async (harness: Harness, id: number) => gateNotes((await (await harness.conversation(id as never, C))!.entries({ order: "ascending" }, 500, undefined, C)).items) ;
+const run = async (worker: Awaited<ReturnType<typeof setup>>["worker"] extends (...args: any) => Promise<infer W> ? W : never, content = "task") => (await worker.submit({ type: "input", content }, C)).wait(C);
+
+test("revision reads feedback on the REVISE line and after it, and an approval has none", () => {
+  assert.equal(revision("REVISE\nadd tests"), "add tests");
+  assert.equal(revision("REVISE: add tests"), "add tests");
+  assert.equal(revision("APPROVE\nlooks good"), undefined);
+});
+
+test("bashMayWrite and isTestFile tell file-writing commands and test files from reads", () => {
+  for (const command of ["echo x > a.txt", "sed -i s/a/b/ f", "git checkout main", "npm install", "node -e 'x'", "python script.py"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["ls -la", "cat a | grep b", "git status", "npm test", "echo hi 2>&1", "cmd > /dev/null"]) assert.equal(bashMayWrite(command), false, command);
+  // Builds, formatters and fixers that rewrite files count as writes; their check-only forms and a plain test script do not.
+  for (const command of ["make", "make build", "npm run build", "pnpm exec tsc", "yarn run lint:fix", "bun run gen", "eslint --fix src", "npx prettier --write .", "biome format --write src", "gofmt -w main.go", "cargo fmt", "ruff check --fix", "black src"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["make test", "make check", "npm run test", "npm run test:unit", "cargo fmt --check", "black --check src", "eslint src", "prettier --check ."]) assert.equal(bashMayWrite(command), false, command);
+  assert.equal(isTestFile("src/a.test.ts"), true);
+  assert.equal(isTestFile("pkg/tests/a.py"), true);
+  assert.equal(isTestFile("src/a.ts"), false);
+});
+
+test("tests run after an edit without pi-guards: two fixes at most, then the answer stands with TESTS FAILING", async () => {
+  const { harness, worker } = await setup([call("edit", { path: "a.ts" }), fauxAssistantMessage("edited"), fauxAssistantMessage("fixed without an edit"), fauxAssistantMessage("fixed again"), fauxAssistantMessage("no edits")]);
+  const gated = await worker({ testCommand: "echo boom-output; exit 3" });
+  // The first answer waits for the tests: the submission settles with the last fix's answer, not the first.
+  assert.equal((await run(gated)).status, "done");
+  const text = await transcript(harness, gated.id);
+  assert.match(text, /exit code 3/);
+  assert.match(text, /boom-output/);
+  assert.equal(text.match(/failed after your changes/g)?.length, 2);
+  assert.match(text, /fix 2 of 2/);
+  assert.match(text, /Do not weaken, skip, comment out or delete any test/);
+  assert.match(await notesOf(harness, gated.id) ?? "", /^TESTS FAILING: .*still fails \(exit code 3\) after 2 fixes/);
+  // The count reset, and a run without edits runs nothing.
+  await run(gated);
+  assert.equal((await transcript(harness, gated.id)).match(/failed after your changes/g)?.length, 2);
+  await harness.close(C);
+});
+
+test("a run that only read files runs no tests, and a passing run leaves no note", async () => {
+  const { harness, worker, faux } = await setup([call("bash", { command: "ls" }), fauxAssistantMessage("looked"), call("edit", { path: "a.ts" }), fauxAssistantMessage("edited")]);
+  const gated = await worker({ testCommand: "exit 3" });
+  assert.equal((await run(gated)).status, "done");
+  assert.equal(faux.state.callCount, 2);
+  assert.equal(await notesOf(harness, gated.id), undefined);
+  const passing = await worker({ testCommand: "exit 0" });
+  faux.setResponses([call("edit", { path: "a.ts" }), fauxAssistantMessage("edited")]);
+  assert.equal((await run(passing)).status, "done");
+  assert.equal(await notesOf(harness, passing.id), undefined);
+  assert.doesNotMatch(await transcript(harness, passing.id), /failed after your changes/);
+  await harness.close(C);
+});
+
+test("review sends a worker back on REVISE, lets an approved answer stand, and leaves workers without review untouched", async () => {
+  const { harness, worker, faux } = await setup([fauxAssistantMessage("draft"), fauxAssistantMessage(fauxText("REVISE\nCite the file.")), fauxAssistantMessage("final with file"), fauxAssistantMessage(fauxText("APPROVE")), fauxAssistantMessage("plain")]);
+  const reviewed = await worker({ review: true });
+  assert.equal((await run(reviewed)).status, "done");
+  const text = await transcript(harness, reviewed.id);
+  assert.match(text, /Cite the file/);
+  assert.match(text, /final with file/);
+  assert.equal(await notesOf(harness, reviewed.id), undefined);
+  await run(await worker());
+  assert.equal(faux.state.callCount, 5);
+  await harness.close(C);
+});
+
+test("a reviewer that keeps asking for changes, or gives no verdict, lets the answer stand marked UNVERIFIED", async () => {
+  const { harness, worker } = await setup([
+    fauxAssistantMessage("a1"), fauxAssistantMessage(fauxText("REVISE\nmore")), fauxAssistantMessage("a2"), fauxAssistantMessage(fauxText("REVISE\nmore")), fauxAssistantMessage("a3"), fauxAssistantMessage(fauxText("REVISE\nmore")),
+  ]);
+  const reviewed = await worker({ review: true });
+  assert.equal((await run(reviewed)).status, "done");
+  assert.match(await notesOf(harness, reviewed.id) ?? "", /^UNVERIFIED: the reviewer still asked for changes after 2 rounds/);
+  await harness.close(C);
+  const silent = await setup([fauxAssistantMessage("draft"), fauxAssistantMessage(fauxText("I think it is fine"))]);
+  const worker2 = await silent.worker({ review: true });
+  assert.equal((await run(worker2)).status, "done");
+  assert.match(await notesOf(silent.harness, worker2.id) ?? "", /^UNVERIFIED: the reviewer gave no verdict/);
+  await silent.harness.close(C);
+});
+
+test("with tests and review the reviewer sees the answer only after the tests pass, and is told which test files changed", async () => {
+  const seen: string[] = [];
+  const { harness, worker, faux } = await setup([
+    call("edit", { path: "src/a.test.ts" }),
+    fauxAssistantMessage("edited"),
+    ((context: any) => { seen.push(JSON.stringify(context.messages.at(-1)?.content ?? "")); return fauxAssistantMessage(fauxText("APPROVE")); }) as never,
+  ]);
+  const gated = await worker({ testCommand: "exit 0", review: true });
+  assert.equal((await run(gated)).status, "done");
+  assert.equal(faux.state.callCount, 3);
+  assert.match(seen[0]!, /changed these test files.*src\/a\.test\.ts/);
+  assert.match(seen[0]!, /Transcript:/);
+  assert.doesNotMatch(await transcript(harness, gated.id), /failed after your changes/);
+  await harness.close(C);
+});
+
+test("a failing answer is not reviewed: review rounds go to answers whose tests pass", async () => {
+  const { harness, worker, faux } = await setup([call("edit", { path: "a.ts" }), fauxAssistantMessage("edited"), fauxAssistantMessage("still bad"), fauxAssistantMessage("still bad 2")]);
+  const gated = await worker({ testCommand: "exit 1", review: true });
+  assert.equal((await run(gated)).status, "done");
+  // Worker, then two fixes; no reviewer answer was asked for.
+  assert.equal(faux.state.callCount, 4);
+  assert.match(await notesOf(harness, gated.id) ?? "", /^TESTS FAILING/);
+  await harness.close(C);
+});
+
+test("reviewModel runs the reviewer on another model than the worker's, and reviewThinking sets its level", async () => {
+  const faux = fauxProvider(), other = fauxProvider({ provider: "faux-reviewer", api: "faux-reviewer-api" }), models = createModels(), gates = createGatesExtension();
+  models.setProvider(faux.provider);
+  models.setProvider(other.provider);
+  const used: string[] = [];
+  const answer = (name: string, text: string) => ((context: any) => { used.push(name); void context; return fauxAssistantMessage(fauxText(text)); }) as never;
+  faux.setResponses([answer("worker", "draft")]);
+  other.setResponses([answer("reviewer", "APPROVE")]);
+  const registry = createRegistry();
+  registry.install(Fake);
+  registry.install(gates);
+  const harness = await Harness.open(new MemoryStorage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd: tmpdir() }) }, C);
+  harness.resume();
+  const workerModel = faux.getModel(), reviewerModel = other.getModel();
+  assert.notEqual(workerModel.provider, reviewerModel.provider);
+  const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: workerModel.provider, modelId: workerModel.id }, extensions: [Fake, gates] }, init: gateInit({ review: true, reviewModel: { provider: reviewerModel.provider, modelId: reviewerModel.id }, reviewThinking: "high" }) }, C);
+  assert.equal((await run(conversation)).status, "done");
+  assert.deepEqual(used, ["worker", "reviewer"]);
+  assert.equal(faux.state.callCount, 1);
+  assert.equal(other.state.callCount, 1);
+  await harness.close(C);
+});
+
