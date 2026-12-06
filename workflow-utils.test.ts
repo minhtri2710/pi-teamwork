@@ -132,6 +132,21 @@ test("a task's model comes from the task, else its role, else the session", () =
   assert.deepEqual(parseModel("anthropic/claude-x"), { provider: "anthropic", modelId: "claude-x" });
   assert.deepEqual(parseModel("openrouter/a/b"), { provider: "openrouter", modelId: "a/b" });
   for (const bad of ["claude", "/x", "x/"]) assert.equal(parseModel(bad), undefined);
+
+test("a task that failed to start fails straight from pending, and a cancelling workflow ends once nothing runs", () => {
+  const workflow = { mode: "parallel" as const, status: "running" as const, tasks: [{ status: "pending" as const }, { status: "pending" as const }] };
+  assert.equal(settleWorkflowTask(workflow, 0, "failed", undefined, "no such model"), true);
+  assert.deepEqual(workflow.tasks.map((task) => task.status), ["failed", "aborted"]);
+  assert.equal(workflow.status, "failed");
+  assert.equal((workflow as { error?: string }).error, "no such model");
+  const late = { mode: "single" as const, status: "cancelling" as const, tasks: [{ status: "pending" as const }] };
+  assert.equal(settleWorkflowTask(late, 0, "failed", undefined, "x"), false);
+  assert.equal(late.tasks[0].status, "aborted");
+  assert.equal(late.status, "cancelled");
+  const running = { mode: "parallel" as const, status: "running" as const, tasks: [{ status: "running" as const }, { status: "pending" as const }] };
+  assert.equal(cancelWorkflow(running), true);
+  assert.equal(running.status, "cancelling", "a running task keeps the cancel open");
+});
 });
 
 test("only parallel tasks that can edit or write get a worktree", () => {

@@ -19,7 +19,7 @@ import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-dur
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, syncWorkerMcpExtensions, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, entryText, gateNotes, parseModel, peerInstructions, peerNames, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, finishCancelling, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit, NO_WEAKENING } from "./gates.ts";
 
@@ -138,7 +138,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
           workflowTask.status = "aborted";
           delete workflowTask.output;
           delete workflowTask.error;
-          if (!state.jobs.some((item) => item.workflowId === outcome.id && item.id !== current.id && item.status === "running")) outcome.status = "cancelled";
+          finishCancelling(outcome, state.jobs.some((item) => item.workflowId === outcome.id && item.id !== current.id && item.status === "running"));
         } else failedWorkflow = settleWorkflowTask(outcome!, current.taskIndex, finalStatus, current.output, current.error);
         if (current.gateNote) workflowTask.gateNote = current.gateNote;
         else delete workflowTask.gateNote;
@@ -234,8 +234,6 @@ async function driveWorkflows(runtime: DurableRuntime) {
         const task = workflow?.tasks[selected!.index];
         if (!workflow || workflow.status !== "running" || !task || task.status !== "pending") return;
         const message = error instanceof Error ? error.message : String(error);
-        task.status = "running";
-        delete task.error;
         failed = settleWorkflowTask(workflow, selected!.index, "failed", undefined, message);
       }, BACKGROUND_CONTEXT);
       if (failed) void abortWorkflowJobs(runtime, selected.workflow.id).catch(() => {});
@@ -276,7 +274,7 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
     const state = await tx.doc(Workflows);
     for (const id of selected.ids) {
       const current = state.workflows.find((item) => item.id === id);
-      if (current?.status === "cancelling" && !state.jobs.some((job) => job.workflowId === id && job.status === "running")) current.status = "cancelled";
+      if (current) finishCancelling(current, state.jobs.some((job) => job.workflowId === id && job.status === "running"));
     }
   }, BACKGROUND_CONTEXT);
   afterSettle(runtime);

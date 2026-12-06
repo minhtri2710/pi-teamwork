@@ -27,14 +27,20 @@ export function nextPendingTask(workflows: readonly (WorkflowState & { id: strin
   }
 }
 
+/** A cancelling workflow is cancelled once nothing of it runs; `running` is the caller's view of that (its tasks or its jobs). */
+export function finishCancelling(workflow: Pick<WorkflowState, "status">, running: boolean) {
+  if (workflow.status === "cancelling" && !running) workflow.status = "cancelled";
+}
+
+/** Settles a task that runs, or one that failed to start (pending): the workflow's own state decides what the outcome means. */
 export function settleWorkflowTask(workflow: WorkflowState, index: number, status: "done" | "failed" | "aborted", output?: string, error?: string) {
   const task = workflow.tasks[index];
-  if (!task || task.status !== "running") return false;
+  if (!task || (task.status !== "running" && task.status !== "pending")) return false;
   if (workflow.status === "cancelling" || workflow.status === "cancelled") {
     task.status = "aborted";
     delete task.output;
     delete task.error;
-    if (workflow.status === "cancelling" && workflow.tasks.every((entry) => entry.status !== "running")) workflow.status = "cancelled";
+    finishCancelling(workflow, workflow.tasks.some((entry) => entry.status === "running"));
     return false;
   }
   if (workflow.status === "failed") {
@@ -64,7 +70,7 @@ export function cancelWorkflow(workflow: WorkflowState) {
   if (workflow.status !== "running") return false;
   workflow.status = "cancelling";
   for (const task of workflow.tasks) if (task.status === "pending") task.status = "aborted";
-  if (workflow.tasks.every((task) => task.status !== "running")) workflow.status = "cancelled";
+  finishCancelling(workflow, workflow.tasks.some((task) => task.status === "running"));
   return true;
 }
 
