@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText, chainContext, entryText, gateNotes, parseModel, pickModel, unusedExtensions, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, chainContext, gateNotes, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
-
-test("only the MCP extensions with none of the task's tools are unused, so their namespaces stay out of the worker's prompt", () => {
-  const devin = { name: "devin", tools: [{ name: "mcp__devin__a" }] }, semble = { name: "semble", tools: [{ name: "mcp__semble__search" }, { name: "mcp__semble__find_related" }] }, empty = { name: "empty", tools: [] };
-  assert.deepEqual(unusedExtensions([devin, semble, empty], [{ name: "read" }]), [devin, semble, empty]);
-  assert.deepEqual(unusedExtensions([devin, semble, empty], [{ name: "read" }, { name: "mcp__semble__find_related" }]), [devin, empty]);
-});
 
 test("a workflow with a task still running is never prunable, whatever its status", () => {
   for (const status of ["failed", "cancelled", "done"] as const) assert.equal(prunable({ status, tasks: [{ status: "done" }, { status: "running" }] }), false, status);
@@ -47,11 +41,9 @@ test("a chain step sees every earlier output by role, cut to the budget with the
   assert.match(chainContext([big("a", 5), big("b", 5), big("c", 5)], 10, 10), /### 2\. b\n\(omitted: context budget\)/);
 });
 
-test("gate notes after an answer are joined, and a transcript line shows messages, tool calls and notes", () => {
+test("gate notes after an answer are joined", () => {
   assert.equal(gateNotes([{ kind: "model", data: undefined }]), undefined);
   assert.equal(gateNotes([{ kind: "teamwork.gate.note", data: { text: "tests still failing" } }, { kind: "teamwork.gate.note", data: { text: "review limit" } }, { kind: "teamwork.gate.note", data: {} }, { kind: "guards.note", data: { text: "pi-guards' own" } }]), "tests still failing; review limit");
-  assert.equal(entryText({ model: [{ role: "assistant", content: [{ type: "text", text: "hi" }, { type: "toolCall", id: "1", name: "read", arguments: { path: "a" } }] }, { role: "user", content: "go" }] } as any), 'hi\n-> read {"path":"a"}\ngo');
-  assert.equal(entryText({ data: { text: "note" } }), "note");
 });
 
 test("durable queue resumes pending parallel work and chains in order", () => {
@@ -129,9 +121,17 @@ test("a task's model comes from the task, else its role, else the session", () =
   assert.equal(pickModel("s", "r", "t"), "t");
   assert.equal(pickModel("s", "r"), "r");
   assert.equal(pickModel("s"), "s");
-  assert.deepEqual(parseModel("anthropic/claude-x"), { provider: "anthropic", modelId: "claude-x" });
-  assert.deepEqual(parseModel("openrouter/a/b"), { provider: "openrouter", modelId: "a/b" });
-  for (const bad of ["claude", "/x", "x/"]) assert.equal(parseModel(bad), undefined);
+});
+
+test("only parallel tasks that can edit or write get a worktree", () => {
+  const read = { tools: ["read", "grep"] }, write = { tools: ["read", "edit", "write"] };
+  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write, write, read]), [1, 2]);
+  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write]), [], "one writer has nothing to overwrite");
+  assert.deepEqual(worktreeTasks("parallel", true, [read, write]), [1]);
+  assert.deepEqual(worktreeTasks("parallel", false, [write, write]), []);
+  assert.deepEqual(worktreeTasks("chain", true, [write, write]), []);
+  assert.deepEqual(worktreeTasks("single", true, [write]), []);
+});
 
 test("a task that failed to start fails straight from pending, and a cancelling workflow ends once nothing runs", () => {
   const workflow = { mode: "parallel" as const, status: "running" as const, tasks: [{ status: "pending" as const }, { status: "pending" as const }] };
@@ -146,15 +146,4 @@ test("a task that failed to start fails straight from pending, and a cancelling 
   const running = { mode: "parallel" as const, status: "running" as const, tasks: [{ status: "running" as const }, { status: "pending" as const }] };
   assert.equal(cancelWorkflow(running), true);
   assert.equal(running.status, "cancelling", "a running task keeps the cancel open");
-});
-});
-
-test("only parallel tasks that can edit or write get a worktree", () => {
-  const read = { tools: ["read", "grep"] }, write = { tools: ["read", "edit", "write"] };
-  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write, write, read]), [1, 2]);
-  assert.deepEqual(worktreeTasks("parallel", undefined, [read, write]), [], "one writer has nothing to overwrite");
-  assert.deepEqual(worktreeTasks("parallel", true, [read, write]), [1]);
-  assert.deepEqual(worktreeTasks("parallel", false, [write, write]), []);
-  assert.deepEqual(worktreeTasks("chain", true, [write, write]), []);
-  assert.deepEqual(worktreeTasks("single", true, [write]), []);
 });

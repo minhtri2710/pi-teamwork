@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { NO_WEAKENING } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -58,7 +59,7 @@ test("review and testCommand work without pi-guards, and reviewModel and reviewT
   const stored = (await workflows()).workflows[0]!;
   assert.equal(stored.review, true);
   assert.equal(stored.testCommand, "exit 0");
-  assert.match(stored.tasks[0]!.instructions, /Do not weaken, skip, comment out or delete any test/);
+  assert.match(stored.tasks[0]!.instructions, new RegExp(NO_WEAKENING.slice(0, 40)));
   assert.match(stored.tasks[0]!.instructions, /by running exit 0 and by a reviewer/);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
@@ -89,7 +90,7 @@ test("cancel aborts every job at once, so a long tool call holds no other worker
   while (await running() < 1) await new Promise((resolve) => setTimeout(resolve, 5));
   const otherSub = await other.submit({ type: "input", content: "go" }, BACKGROUND_CONTEXT);
   while (await running() < 2) await new Promise((resolve) => setTimeout(resolve, 5));
-  const job = (id: string, conversationId: number, submissionId: number, taskIndex: number) => ({ id, workflowId: "w", taskIndex, role: "worker", prompt: "go", conversationId, submissionId, status: "running" });
+  const job = (id: string, conversationId: number, submissionId: number, taskIndex: number) => ({ id, workflowId: "w", taskIndex, prompt: "go", conversationId, submissionId, status: "running" });
   await runtime.harness.commit(async (tx) => {
     const state = await tx.doc(Workflows);
     state.workflows.push({ id: "w", mode: "parallel", cwd: "/", status: "running",
@@ -118,7 +119,7 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
     const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
     const task = (status: string, jobId?: string) => ({ role: "worker", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status, ...(jobId ? { jobId } : {}) });
     const workflow = { id: "w", mode: "parallel", cwd: repo, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
-    const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, role: "worker", prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
+    const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
     // One worker parks two parallel calls; both are listed, oldest first.
     const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
     const text = await describeWorkflow(runtime, workflow, state, parked);
@@ -220,7 +221,7 @@ test("a job whose worker records are gone frees its slot, so a queued task start
     const state = await tx.doc(Workflows);
     for (let index = 0; index < 4; index++) {
       state.workflows.push({ id: `w${index}`, mode: "single", cwd: "/", status: "running", tasks: [{ ...task("running"), jobId: `j${index}` }] } as any);
-      state.jobs.push({ id: `j${index}`, workflowId: `w${index}`, taskIndex: 0, role: "scout", prompt: "t", conversationId: 9000 + index, submissionId: 9000 + index, status: "running" } as any);
+      state.jobs.push({ id: `j${index}`, workflowId: `w${index}`, taskIndex: 0, prompt: "t", conversationId: 9000 + index, submissionId: 9000 + index, status: "running" } as any);
     }
     state.workflows.push({ id: "queued", mode: "single", cwd: "/", status: "running", tasks: [task("pending")] } as any);
   }, BACKGROUND_CONTEXT);
@@ -314,7 +315,7 @@ test("a job's prompt is admitted once: by the start that stored it, or by the ne
   await runtime.harness.commit(async (tx) => {
     const state = await tx.doc(Workflows);
     state.workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "scout", task: "t", instructions: "i", provider: model.provider, modelId: model.id, thinkingLevel: "off", tools: ["read"], status: "running", jobId: "j" }] } as any);
-    state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, role: "scout", prompt: "resumed prompt", conversationId: conversation.id, status: "running" });
+    state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, prompt: "resumed prompt", conversationId: conversation.id, status: "running" });
   }, BACKGROUND_CONTEXT);
   await on.session_start({}, ctx);
   const read = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows.find((item) => item.id === "w")!;
@@ -441,6 +442,25 @@ test("parallel writers get worktrees beside the repository, read-only roles keep
   (await import("node:fs")).rmSync(base, { recursive: true, force: true });
 });
 
+test("the guards are told that gate feedback and peer posts are not the user's intent", async () => {
+  const { tools, ctx } = await fauxSession();
+  const { GATE_PREFIX } = await import("./gates.ts");
+  const { peerLine } = await import("./workflow-utils.ts");
+  const key = Symbol.for("pi-guards.host"), store = globalThis as Record<symbol, unknown>, saved = store[key];
+  const asked: (readonly string[] | undefined)[] = [];
+  store[key] = { version: 1, extensions: (_host: string, options?: { untrustedPrefixes?: readonly string[] }) => { asked.push(options?.untrustedPrefixes); return []; }, opened: () => {}, closed: () => {}, pending: () => [], subscribe: () => () => {}, decide: async () => "delivered", watch: () => () => {} };
+  try {
+    await tools.teamwork_define_role.execute("id", { name: "prefixes", instructions: "i" }, undefined, undefined, ctx);
+    const prefixes = asked.at(-1) ?? [];
+    const peer = peerLine({ seq: 1, from: "a-1", to: "b-2", text: "hi" });
+    assert.ok(prefixes.some((prefix) => (GATE_PREFIX + "x").startsWith(prefix)), "gate feedback is untrusted");
+    assert.ok(prefixes.some((prefix) => peer.startsWith(prefix)), "a peer post is untrusted: a worker's peer wrote it, not the user");
+  } finally {
+    store[key] = saved;
+    await closeDurableRuntime(ctx, "pi-teamwork");
+  }
+});
+
 async function fauxSession() {
   const { default: teamwork, Workflows } = await import("./index.ts");
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
@@ -540,7 +560,7 @@ test("a follow-up is refused while another message runs in the worker's conversa
   const conversationId = (await workflows()).jobs.find((item) => item.id === job)!.conversationId;
   // A second job running in the same conversation, as a send that got in first would leave it.
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
-  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).jobs.push({ id: "other", workflowId: "elsewhere", taskIndex: 0, role: "scout", prompt: "p", conversationId, status: "running" } as any); }, BACKGROUND_CONTEXT);
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).jobs.push({ id: "other", workflowId: "elsewhere", taskIndex: 0, prompt: "p", conversationId, status: "running" } as any); }, BACKGROUND_CONTEXT);
   const before = (await workflows()).workflows.length;
   await assert.rejects(tools.teamwork_send.execute("id", { jobId: job, message: "again" }, undefined, undefined, ctx), /still running another message/);
   assert.equal((await workflows()).workflows.length, before, "the refused follow-up stored no workflow");
@@ -673,7 +693,7 @@ test("a transcript page whose newest entries have no text still offers the curso
     const runtime = await getDurableRuntime(ctx, "pi-teamwork");
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "faux" }, extensions: [] } } as any, BACKGROUND_CONTEXT);
     await runtime.harness.commit(async (tx) => {
-      (await tx.doc(Workflows)).jobs.push({ id: "j1", workflowId: "w", taskIndex: 0, role: "scout", prompt: "p", conversationId: conversation.id, status: "done" } as any);
+      (await tx.doc(Workflows)).jobs.push({ id: "j1", workflowId: "w", taskIndex: 0, prompt: "p", conversationId: conversation.id, status: "done" } as any);
       for (let n = 0; n < 4; n++) await tx.appendEntry(Blank, conversation.id, { data: { n } });
     }, BACKGROUND_CONTEXT);
     const text = (await tools.teamwork_transcript.execute("id", { jobId: "j1", limit: 2 }, undefined, undefined, ctx)).content[0].text;
@@ -681,11 +701,7 @@ test("a transcript page whose newest entries have no text still offers the curso
   } finally { await on.session_shutdown({ reason: "quit" }, ctx); }
 });
 
-test("review fixes: entryText handles undefined tool args and codemode summaries, and pane renders safely at narrow widths", async () => {
-  const { entryText } = await import("./workflow-utils.ts");
-  assert.equal(entryText({ model: [{ role: "assistant", content: [{ type: "toolCall", name: "bash" }] } as any] }), "-> bash {}");
-  assert.equal(entryText({ model: [{ role: "toolResult", toolName: "codemode", details: { calls: [{ name: "read", status: "ok" }, { name: "bash", status: "error" }] }, content: [] } as any] }), "[codemode: read:ok, bash:error]");
-
+test("review fixes: the pane renders safely at narrow widths", async () => {
   const { openTeamworkPane } = await import("./pane.ts");
   const { visibleWidth } = await import("@earendil-works/pi-tui");
   let capturedRender: ((width: number) => string[]) | undefined;

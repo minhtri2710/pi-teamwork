@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { NO_WEAKENING } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
@@ -63,7 +64,7 @@ test("tests run after an edit without pi-guards: two fixes at most, then the ans
   assert.match(text, /boom-output/);
   assert.equal(text.match(/failed after your changes/g)?.length, 2);
   assert.match(text, /fix 2 of 2/);
-  assert.match(text, /Do not weaken, skip, comment out or delete any test/);
+  assert.match(text, new RegExp(NO_WEAKENING.slice(0, 40)));
   assert.match(await notesOf(harness, gated.id) ?? "", /^TESTS FAILING: .*still fails \(exit code 3\) after 2 fixes/);
   // The count reset, and a run without edits runs nothing.
   await run(gated);
