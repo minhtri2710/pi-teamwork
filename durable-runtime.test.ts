@@ -584,7 +584,7 @@ test("a role may list an MCP tool of a server defined in mcp.json, and tools of 
   const { default: teamwork, Workflows } = await import("./index.ts");
   const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "node_modules", "@minhtri2710", "pi-durable-shared", "src", "mcp-fixture-server.mjs")] } } }));
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] } } }));
   await closeWorkerMcp();
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
