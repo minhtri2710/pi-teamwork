@@ -643,7 +643,11 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: await workflowStatus(await openRuntime(ctx), params.workflowId) }], details: {} };
     },
   });
-  pi.registerCommand("teamwork", { description: "Open the teamwork pane, or run <task>, status, cancel", handler: async (args, ctx) => {
+  pi.registerCommand("teamwork", { description: "Open the teamwork pane, or run <task>, status, cancel", getArgumentCompletions: (prefix) => {
+    const values = ["status", "cancel"];
+    const hits = values.filter((value) => value.startsWith(prefix));
+    return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
+  }, handler: async (args, ctx) => {
     const input = args.trim();
     if (!input && ctx.mode === "tui") {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { ctx.ui.notify("No teamwork workflows.", "info"); return; }
