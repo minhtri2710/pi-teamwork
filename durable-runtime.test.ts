@@ -8,6 +8,7 @@ import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minh
 import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
 import { tmpdir as agentTmp } from "node:os";
 import { join as agentJoin } from "node:path";
+import { MODE_RULES } from "./project.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkAgentDir(agentJoin(agentTmp(), "agent-dir-"));
@@ -1052,12 +1053,18 @@ async function turn(name: string, args?: object) {
 const isOrchestrator = (context: any) => JSON.stringify(context.messages[0]).includes("Project Orchestrator");
 const lastText = (context: any) => JSON.stringify(context.messages.at(-1));
 const PLAN = [{ id: "M1", title: "Sum", goal: "sum.js sums its integer arguments", requirements: ["R1"] }, { id: "M2", title: "Errors", goal: "a non-integer exits 2", requirements: ["R2"] }];
+/** The gate a model request of a worker comes from, by its task (its first user message), or undefined for any other task. */
+const gateOf = (context: any) => {
+  const task = JSON.stringify(context.messages.find((message: any) => message.role === "user"));
+  return task.includes("You are the Success Auditor") ? "success" : task.includes("Write adversarial tests of the change") ? "challenger" : task.includes("Re-run the commands the evidence claims") ? "auditor" : task.includes("Review the change for correctness and completeness") ? "critic" : undefined;
+};
+const PASSING: Record<string, string> = { critic: "No findings.\nVERDICT: APPROVE", challenger: "No case fails.\nVERDICT: PASS", auditor: "The claims hold.\nVERDICT: PASS", success: "R1: PASS node --test\nR2: PASS node --test\nA1: PASS printed 3\nVERDICT: PASS" };
 
 test("an approved project runs: its orchestrator plans, delegates, gets the report, hands each milestone to a fresh orchestrator and ends done", async () => {
   const { readFile } = await import("node:fs/promises");
   const seen: string[] = [];
   const session = await runnerSession(async (context: any) => {
-    if (!isOrchestrator(context)) return await turn("worker wrote sum.js");
+    if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
     const last = context.messages.at(-1), text = lastText(context);
     seen.push(text);
     if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [PLAN[0]] });
@@ -1078,6 +1085,15 @@ test("an approved project runs: its orchestrator plans, delegates, gets the repo
     await session.until("the project's end", async () => (await session.project()).status === "done");
     const project = await session.project(), workflow = (await session.state()).workflows.find((item) => item.project === "sum-cli")!;
     assert.deepEqual(project.milestones!.map((milestone) => [milestone.id, milestone.status, milestone.workflows ?? []]), [["M1", "done", [workflow.id]], ["M2", "done", []]]);
+    const gates = (await session.state()).workflows.filter((item) => item.gate);
+    assert.deepEqual(gates.map((item) => [item.gate, item.mode, item.tasks.map((task) => task.role), item.orchestratorConversation]), [[{ milestone: "M1", round: 1 }, "chain", ["critic", "challenger", "auditor"], first], [{ milestone: "M2", round: 1 }, "chain", ["critic", "challenger", "auditor"], second], [{ milestone: "M2", round: 1, success: true }, "single", ["auditor"], second]]);
+    const [critic, challenger, auditor] = gates[0].tasks;
+    for (const task of gates[0].tasks) for (const part of [project.requestPath, "plan.md", "sum.js sums its integer arguments", "R1 sums integers", "Summary: sum.js sums", "Evidence: node --test passed", "git diff"]) assert.ok(task.task.includes(part), `the ${task.role} is told ${part}`);
+    assert.match(critic.task, /VERDICT: APPROVE/);
+    assert.deepEqual(challenger.owns, [], "the challenger writes only to its scratch directory");
+    assert.ok(auditor.task.includes(MODE_RULES.demo), "the auditor is held to the mode's rule text");
+    for (const part of ["R1: sums integers (tests: node --test)", "R2: rejects non-integers with exit 2 (tests: node --test)", "A1: node sum.js 1 2 prints 3", MODE_RULES.demo, "VERDICT: PASS"]) assert.ok(gates[2].tasks[0].task.includes(part), `the Success Auditor is told ${part}`);
+    assert.deepEqual(project.milestones!.map((milestone) => milestone.gates?.map((round) => [round.round, round.workflow, round.success ?? false, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`)])), [[[1, gates[0].id, false, true, ["critic APPROVE", "challenger PASS", "auditor PASS"]]], [[1, gates[1].id, false, true, ["critic APPROVE", "challenger PASS", "auditor PASS"]], [1, gates[2].id, true, true, ["auditor PASS"]]]]);
     assert.equal(workflow.orchestratorConversation, first);
     const firstContext = JSON.stringify((await (await session.runtime.harness.conversation(first as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages);
     assert.match(firstContext, new RegExp(`\\[teamwork report\\] Workflow ${workflow.id} \\(single\\) done[\\s\\S]*worker wrote sum\\.js`), "the delegated workflow's report reached its orchestrator");
@@ -1089,6 +1105,11 @@ test("an approved project runs: its orchestrator plans, delegates, gets the repo
     const progress = await readFile(agentJoin(base, "progress.md"), "utf8");
     assert.match(progress, new RegExp(`## M1: Sum\\n\\nDone \\S+Z\\. Workflows: ${workflow.id}\\.\\n\\nsum\\.js sums\\n\\nEvidence:\\n\\nnode --test passed`));
     assert.match(progress, /## M2: Errors[\s\S]*node sum\.js x exited 2[\s\S]*## Done\n\nAll 2 milestones are done/);
+    assert.match(progress, new RegExp(`Gate rounds:\\n\\n- Round 1/3 gates \\(workflow ${gates[0].id}, \\S+Z\\): PASS: critic APPROVE, challenger PASS, auditor PASS`));
+    assert.match(progress, new RegExp(`- Round 1/3 Success Auditor \\(workflow ${gates[2].id}, \\S+Z\\): PASS: auditor PASS`));
+    assert.match(progress, /^\| R1 \| sums integers \(tests: node --test\) \| PASS \|$/m);
+    assert.match(progress, /^\| R2 \| rejects non-integers with exit 2 \(tests: node --test\) \| PASS \|$/m);
+    assert.match(progress, /^\| A1 \| node sum\.js 1 2 prints 3 \| PASS \|$/m);
     const delegate = (session.runtime as any).projects.tools.find((tool: any) => tool.name === "project_delegate")!;
     await assert.rejects(delegate.execute({ mode: "single", tasks: [{ role: "worker", task: "more" }] } as any, { conversationId: first, now: Date.now } as any, BACKGROUND_CONTEXT as any), /Only the current orchestrator/, "the handed-off orchestrator is refused");
     await session.until("the follow-ups", async () => session.sent.length >= 2);
@@ -1168,3 +1189,97 @@ test("on session start an unadmitted report is admitted into the current orchest
     assert.doesNotMatch(JSON.stringify((await conversation.context(BACKGROUND_CONTEXT)).messages), /output of wold/);
   } finally { release(); await session.close(); }
 });
+
+
+/**
+ * A one-milestone project whose orchestrator plans, then submits at once and resubmits on every gate message; `answer`
+ * scripts each gate's reply by its kind and its submission round (the Success Auditor's by its own count).
+ */
+async function gateSession(answer: (gate: string, round: number) => any) {
+  const seen: { text: string; status?: string }[] = [];
+  let audits = 0, session!: Awaited<ReturnType<typeof runnerSession>>;
+  session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context);
+    if (gate) {
+      const round = gate === "success" ? ++audits : Number(/submitted for round (\d+) of/.exec(JSON.stringify(context.messages))![1]);
+      const reply = answer(gate, round);
+      return typeof reply === "string" ? await turn(reply) : reply;
+    }
+    const last = context.messages.at(-1), text = lastText(context);
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "All", goal: "sum.js sums and rejects non-integers", requirements: ["R1", "R2"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed" });
+    if (text.includes("[teamwork gate]")) { seen.push({ text, status: (await session.project()).milestones?.[0].status }); return await turn("project_milestone", { summary: "fixed", evidence: "node --test passed again" }); }
+    return await turn("nothing to do");
+  });
+  await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+  return { ...session, seen, progress: async () => await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md"), "utf8"), rounds: async () => (await session.project()).milestones![0].gates!.map((round) => `${round.round}${round.success ? " success" : ""} ${round.pass ? "PASS" : "FAIL"}: ${round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")}`) };
+}
+/** Waits for the project to end and for progress.md to show it: the file is written after the commit that ends it. */
+const ending = async (session: Awaited<ReturnType<typeof gateSession>>) => { await session.until("the project's end", async () => (await session.project()).status !== "running"); await session.until("the final progress.md", async () => /^## (Done|Failed)$/m.test(await session.progress())); };
+
+test("a gate that asks for changes sends its findings to the same orchestrator, the milestone stays running, and round 2 is accepted", async () => {
+  const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "sum.js:3 ignores negative numbers\nVERDICT: REVISE" : PASSING[gate]);
+  try {
+    const first = (await session.project()).orchestrator!.conversationId;
+    await ending(session);
+    assert.equal((await session.project()).status, "done");
+    assert.equal((await session.project()).orchestrator!.conversationId, first, "the findings went back to the orchestrator that submitted");
+    assert.deepEqual(await session.rounds(), ["1 FAIL: critic REVISE, challenger PASS, auditor PASS", "2 PASS: critic APPROVE, challenger PASS, auditor PASS", "2 success PASS: auditor PASS"], "the chain ran every gate although the critic failed");
+    assert.equal(session.seen.length, 1);
+    assert.equal(session.seen[0].status, "running");
+    assert.match(session.seen[0].text, /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: critic REVISE, challenger PASS, auditor PASS\. Fix the findings by delegating with project_delegate/);
+    assert.match(session.seen[0].text, /### critic \[done\]\\nsum\.js:3 ignores negative numbers/);
+    assert.doesNotMatch(session.seen[0].text, /### challenger/, "only the failing gates' findings are sent");
+    const progress = await session.progress();
+    assert.match(progress, /- Round 1\/3 gates \(workflow \w+, \S+Z\): FAIL: critic REVISE, challenger PASS, auditor PASS\n- Round 2\/3 gates \(workflow \w+, \S+Z\): PASS: /);
+  } finally { await session.close(); }
+});
+
+test("gates fail closed: a missing verdict and a gate whose task failed each fail their round", async () => {
+  const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+  const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "Looks good to me, I approve." : gate === "challenger" && round === 2 ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider down" }) : PASSING[gate]);
+  try {
+    await ending(session);
+    assert.equal((await session.project()).status, "done");
+    assert.deepEqual(await session.rounds(), ["1 FAIL: critic missing, challenger PASS, auditor PASS", "2 FAIL: critic APPROVE, challenger failed, auditor aborted", "3 PASS: critic APPROVE, challenger PASS, auditor PASS", "3 success PASS: auditor PASS"]);
+    assert.match(session.seen[1].text, /round 2 of 3: critic APPROVE, challenger failed, auditor aborted\. [^\n]*; that round is the last\./);
+    assert.match(session.seen[1].text, /### challenger \[failed\]\\nError: .*provider down/);
+  } finally { await session.close(); }
+});
+
+test("a milestone whose gates fail 3 rounds fails the project with the reason, and the session hears of it", async () => {
+  const session = await gateSession((gate) => gate === "auditor" ? "The evidence was not reproduced.\nVERDICT: FAIL" : PASSING[gate]);
+  try {
+    await ending(session);
+    const project = await session.project();
+    assert.equal(project.status, "failed");
+    assert.equal(project.error, "M1 failed its gates in round 3, the last of 3: critic APPROVE, challenger PASS, auditor FAIL");
+    assert.equal(project.milestones![0].status, "running");
+    assert.equal(session.seen.length, 2, "two failed rounds went back to the orchestrator, the third failed the project");
+    assert.equal((await session.state()).workflows.filter((item) => item.gate?.success).length, 0, "no Success Auditor ran");
+    await session.until("the follow-up", async () => session.sent.length > 0);
+    assert.match(session.sent[0].message.content, /Teamwork project sum-cli failed: M1 failed its gates in round 3, the last of 3/);
+    const progress = await session.progress();
+    assert.match(progress, /## M1: All \(not done\)[\s\S]*Round 3\/3 gates [^\n]*FAIL: critic APPROVE, challenger PASS, auditor FAIL[\s\S]*## Failed/);
+  } finally { await session.close(); }
+});
+
+test("after the last milestone a failing Success Auditor sends the orchestrator back; resubmitted, its PASS makes the project done", async () => {
+  const session = await gateSession((gate, round) => gate === "success" && round === 1 ? "R1: PASS node --test\nR2: FAIL node sum.js x exited 0\nA1: PASS printed 3\nVERDICT: FAIL" : gate === "success" && round === 2 ? "R1: PASS\nR2: PASS\nVERDICT: PASS" : PASSING[gate]);
+  try {
+    await ending(session);
+    assert.equal((await session.project()).status, "done");
+    assert.deepEqual(await session.rounds(), ["1 PASS: critic APPROVE, challenger PASS, auditor PASS", "1 success FAIL: auditor FAIL", "2 PASS: critic APPROVE, challenger PASS, auditor PASS", "2 success FAIL: auditor PASS", "3 PASS: critic APPROVE, challenger PASS, auditor PASS", "3 success PASS: auditor PASS"], "an audit that skips an item fails, even with VERDICT: PASS");
+    assert.match(session.seen[0].text, /\[teamwork gate\] The Success Auditor failed project sum-cli in round 1 of 3: auditor FAIL; items R2 FAIL\./);
+    assert.match(session.seen[0].text, /R2: FAIL node sum\.js x exited 0/);
+    assert.equal(session.seen[0].status, "running");
+    assert.match(session.seen[1].text, /round 2 of 3: auditor PASS; items A1 missing\./);
+    await session.until("the follow-up", async () => session.sent.length > 0);
+    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), [["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]]);
+    assert.match(session.sent[0].message.content, /Teamwork project sum-cli is done: all 1 milestones are complete\. See .*progress\.md/);
+    const progress = await session.progress();
+    assert.match(progress, /## Done\n\nAll 1 milestones are done and the Success Auditor passed/);
+    assert.match(progress, /^\| R2 \| rejects non-integers with exit 2 \(tests: node --test\) \| PASS \|$/m);
+  } finally { await session.close(); }
+});
+

@@ -28,15 +28,15 @@ import { openTeamworkPane, plainDetail, type DetailLine, type PaneWorkflow } fro
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit } from "./ownership.ts";
 import { integrityMode, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, MAX_TASKS, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, MAX_TASKS, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
 type Task = { role: string; task: string; instructions: string; tools: string[]; owns?: string[]; scratch?: string; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string };
 export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
-/** A workflow a project orchestrator delegated names its project and that orchestrator's conversation, which gets its report. */
-type Workflow = { messages?: PeerMessage[]; id: string; project?: string; orchestratorConversation?: number; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
+/** A workflow a project orchestrator delegated names its project and that orchestrator's conversation, which gets its report; a gate workflow also names what it judges, and the runtime acts on its verdict. */
+type Workflow = { messages?: PeerMessage[]; id: string; project?: string; orchestratorConversation?: number; gate?: GateTag; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
 type Role = { instructions: string; tools: string[]; model?: string; thinking?: ModelThinkingLevel };
 export type WorkflowsState = { jobs: Job[]; workflows: Workflow[]; roles?: Record<string, Role>; projects?: Project[] } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "teamwork.workflows", version: 1, scope: "session", initial: () => ({ jobs: [], workflows: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
@@ -447,7 +447,7 @@ export async function uncommittedWork(cwd: string): Promise<string[]> {
 /** What a workflow's tasks are doing: status, time, a parked approval, the last tool call and when the worker last wrote. */
 export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>): Promise<DetailLine[]> {
   const now = Date.now();
-  const lines: DetailLine[] = [{ kind: "header", text: `Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}` }];
+  const lines: DetailLine[] = [{ kind: "header", text: `Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.gate ? ` · ${workflow.gate.success ? "Success Auditor" : "gates"} of ${workflow.project} ${workflow.gate.milestone} round ${workflow.gate.round}` : ""} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}` }];
   if (workflow.error) lines.push({ kind: "error", text: workflow.error });
   const names = taskNames(workflow.tasks);
   for (const [index, task] of workflow.tasks.entries()) {
@@ -710,12 +710,12 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   const workflow: Workflow = { id, mode: params.mode, cwd: env.cwd, ...(params.async ? { async: true } : {}), ...env.settings, ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
   return { runtime, workflow, trees };
 }
-/** A project orchestrator's delegation: the shared launch path on the project's stored model and settings, async, tagged with the project and the orchestrator its report goes to. */
-async function delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: Pick<WorkParams, "mode" | "tasks">, check: (state: WorkflowsState, id: string) => void) {
+/** A project orchestrator's delegation or a gate: the shared launch path on the project's stored model and settings, async, tagged with the project, the orchestrator its report goes to and the gate it is. */
+async function delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: Pick<WorkParams, "mode" | "tasks">, check: (state: WorkflowsState, id: string) => void, gate?: GateTag) {
   const registry = (runtime as DrivableRuntime).modelRegistry;
   if (!registry || !project.model) throw new Error("The teamwork runtime has no model registry or the project no model");
   const { workflow, trees } = await prepareWorkflow(async () => runtime, { cwd: project.cwd, modelRegistry: registry, model: { provider: project.model.provider, id: project.model.modelId }, thinkingLevel: project.thinking, settings: project.settings ?? {} }, { ...params, async: true });
-  Object.assign(workflow, { project: project.name, orchestratorConversation: caller });
+  Object.assign(workflow, { project: project.name, orchestratorConversation: caller, ...(gate ? { gate } : {}) });
   await launch(runtime, workflow, trees, undefined, undefined, (state) => check(state, workflow.id));
   return workflow.id;
 }

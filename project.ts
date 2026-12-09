@@ -75,6 +75,12 @@ export function parseVerdict(text: string | undefined, [pass, fail]: readonly [s
   return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
 }
 
+/** Each item's `ID: PASS` or `ID: FAIL` from an audit's per-item lines (the last line naming it wins), `missing` for one it skipped. */
+export function parseItems(text: string | undefined, ids: readonly string[]): { id: string; verdict: string }[] {
+  const lines = (text ?? "").split("\n");
+  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id}\\b[^\\n]*?\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
+}
+
 /** One line of a table cell: pipes escaped, line breaks folded. */
 export const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 

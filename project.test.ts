@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { integrityMode, MODE_RULES, parseVerdict, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
+import { integrityMode, MODE_RULES, parseItems, parseVerdict, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
   name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me",
@@ -32,6 +32,12 @@ test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or n
   assert.deepEqual(parseVerdict("looks good, I approve", critic), { verdict: "missing", pass: false });
   assert.deepEqual(parseVerdict("the verdict: APPROVE", critic), { verdict: "missing", pass: false }, "only a line that starts with VERDICT counts");
   assert.deepEqual(parseVerdict(undefined, ["PASS", "FAIL"]), { verdict: "missing", pass: false });
+});
+
+test("parseItems takes each item's last PASS or FAIL line and marks a skipped one missing", () => {
+  const text = "R1: PASS, node --test passed\n| R2 | FAIL | exits 0 |\nR10: PASS\nA1: FAIL\n**A1**: PASS after a re-run";
+  assert.deepEqual(parseItems(text, ["R1", "R2", "R3", "A1"]), [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }, { id: "R3", verdict: "missing" }, { id: "A1", verdict: "PASS" }]);
+  assert.deepEqual(parseItems("R1: the tests pass", ["R1"]), [{ id: "R1", verdict: "missing" }], "only an upper-case PASS or FAIL counts");
 });
 
 test("requestMarkdown lists every requirement with its check, the acceptance checklist and the mode's rule", () => {

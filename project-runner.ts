@@ -11,7 +11,8 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { cell, MODE_RULES, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import { cell, MODE_RULES, parseItems, parseVerdict, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
 
 export const ThinkingSchema = Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
@@ -22,12 +23,20 @@ const ModeSchema = Type.Union([Type.Literal("single"), Type.Literal("parallel"),
 /** Tasks of one workflow at most, and active task slots across workflows. */
 export const MAX_TASKS = 8;
 const MAX_MILESTONES = 12, MAX_NUDGES = 2;
+/** Submissions of one milestone the gates judge; the Success Auditor's verdict counts in the last milestone's round. */
+export const MAX_GATE_ROUNDS = 3;
+/** The verdicts each gate role ends with, pass first. */
+const ACCEPTED: Record<string, readonly [string, string]> = { critic: ["APPROVE", "REVISE"], challenger: ["PASS", "FAIL"], auditor: ["PASS", "FAIL"] };
 const PlanSchema = Type.Object({ milestones: Type.Array(Type.Object({ id: Type.String({ pattern: "^M[1-9][0-9]*$", description: "M1, M2, ..." }), title: Type.String({ minLength: 1, maxLength: 200 }), goal: Type.String({ minLength: 1, maxLength: 4000, description: "The outcome that completes the milestone, checkable" }), requirements: Type.Array(Type.String({ pattern: "^R[1-9][0-9]*$" }), { maxItems: 20, description: "The request's requirement ids this milestone covers" }) }), { minItems: 1, maxItems: MAX_MILESTONES, description: "In the order they run" }) });
 const DelegateSchema = Type.Object({ mode: ModeSchema, tasks: Type.Array(WorkTaskSchema, { minItems: 1, maxItems: MAX_TASKS }) });
 const MilestoneSchema = Type.Object({ summary: Type.String({ minLength: 1, maxLength: 4000, description: "What the milestone delivered" }), evidence: Type.String({ minLength: 1, maxLength: 8000, description: "How you verified it: the commands you ran and what they showed" }) });
 const FailSchema = Type.Object({ reason: Type.String({ minLength: 1, maxLength: 4000 }) });
 
-export type Milestone = { id: string; title: string; goal: string; requirements: string[]; status: "pending" | "running" | "done"; summary?: string; evidence?: string; workflows?: string[]; endedAt?: number; notified?: boolean };
+/** What a gate workflow judges: a milestone's submission in its round, or, with `success`, the whole project after the last milestone passed. */
+export type GateTag = { milestone: string; round: number; success?: boolean };
+/** One judged gate workflow: each gate's verdict, the Success Auditor's per-item verdicts, and whether all passed. */
+export type GateRound = { round: number; workflow: string; success?: boolean; verdicts: { role: string; verdict: string }[]; items?: { id: string; verdict: string }[]; pass: boolean; at: number };
+export type Milestone = { id: string; title: string; goal: string; requirements: string[]; status: "pending" | "running" | "done"; summary?: string; evidence?: string; workflows?: string[]; gates?: GateRound[]; endedAt?: number; notified?: boolean };
 /** The conversation that runs the project now, the milestone it was started for (none before the plan), its latest admitted input, and the reminders it got in a row. */
 export type Orchestrator = { conversationId: number; milestone?: string; submissionId?: number; nudges?: number };
 export type ProjectSettings = { compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode };
@@ -41,8 +50,8 @@ type DelegateParams = { mode: "single" | "parallel" | "chain"; tasks: { role: st
 type StoredWorkflow = WorkflowsState["workflows"][number];
 export type RunnerDeps = {
   Workflows: typeof WorkflowsToken;
-  /** Starts `params` as an async workflow on the shared launch path, tagged with the project and its orchestrator `caller`, running `check` in the commit that stores it; returns its id. */
-  delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: DelegateParams, check: (state: WorkflowsState, id: string) => void): Promise<string>;
+  /** Starts `params` as an async workflow on the shared launch path, tagged with the project, its orchestrator `caller` and the `gate` it is, running `check` in the commit that stores it; returns its id. */
+  delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: DelegateParams, check: (state: WorkflowsState, id: string) => void, gate?: GateTag): Promise<string>;
   cancel(runtime: DurableRuntime, ids: Set<string>): Promise<void>;
   /** The report a finished workflow's caller reads, as teamwork_workflow returns it. */
   report(workflow: Readonly<StoredWorkflow>): Promise<string>;
@@ -55,6 +64,22 @@ export const REPORT_PREFIX = "[teamwork report] ";
 export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md") => join(dirname(project.requestPath), file);
 const isActive = (workflow: Readonly<StoredWorkflow>) => workflow.status === "running" || workflow.status === "cancelling" || workflow.tasks.some((task) => task.status === "running");
 const stamp = (time: number) => new Date(time).toISOString();
+/** The round a milestone's next submission is judged in: a failed round, of the gates or the Success Auditor, starts the next. */
+const nextRound = (milestone: Readonly<Milestone>) => (milestone.gates?.at(-1)?.round ?? 0) + 1;
+/** What the Success Auditor checks: every requirement with its check, then every acceptance criterion as A1, A2, ... */
+export const auditItems = (brief: Readonly<ProjectBrief>) => [...brief.requirements.map((requirement) => ({ id: requirement.id, text: `${requirement.text} (${requirement.verify.kind}: ${requirement.verify.detail})` })), ...brief.acceptance.map((text, index) => ({ id: `A${index + 1}`, text }))];
+const verdictLine = (round: Readonly<GateRound>) => [round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", "), ...(round.items?.some((item) => item.verdict !== "PASS") ? [`items ${round.items.filter((item) => item.verdict !== "PASS").map((item) => `${item.id} ${item.verdict}`).join(", ")}`] : [])].join("; ");
+
+/**
+ * Judges a finished gate workflow, failing closed: each gate passes only with its pass verdict as its last VERDICT line, so a
+ * missing or unknown verdict, or a task that failed or was aborted, fails; the Success Auditor also needs PASS on every item.
+ */
+export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: string; gate?: GateTag; tasks: readonly { role: string; status: string; output?: string }[] }>): GateRound {
+  const gate = workflow.gate!, verdicts = workflow.tasks.map((task) => ({ role: task.role, ...(task.status === "done" ? parseVerdict(task.output, ACCEPTED[task.role] ?? ["PASS", "FAIL"]) : { verdict: task.status, pass: false }) }));
+  const items = gate.success ? parseItems(workflow.tasks[0]?.status === "done" ? workflow.tasks[0].output : undefined, auditItems(project.brief).map((item) => item.id)) : undefined;
+  const pass = verdicts.length > 0 && verdicts.every((item) => item.pass) && (items ?? []).every((item) => item.verdict === "PASS");
+  return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), verdicts: verdicts.map(({ role, verdict }) => ({ role, verdict })), ...(items ? { items } : {}), pass, at: Date.now() };
+}
 
 /** Where a project stands: `M2/4 · running` once it has a plan, else its status. */
 export function projectProgress(project: Readonly<Project>) {
@@ -84,11 +109,14 @@ export function planMarkdown(project: Readonly<Project>) {
 }
 
 export function progressMarkdown(project: Readonly<Project>) {
-  const done = (project.milestones ?? []).filter((milestone) => milestone.status === "done");
+  const milestones = project.milestones ?? [], done = milestones.filter((milestone) => milestone.status === "done");
+  const gates = (milestone: Readonly<Milestone>) => milestone.gates?.length ? ["Gate rounds:", "", ...milestone.gates.map((round) => `- Round ${round.round}/${MAX_GATE_ROUNDS}${round.success ? " Success Auditor" : " gates"} (workflow ${round.workflow}, ${stamp(round.at)}): ${round.pass ? "PASS" : "FAIL"}: ${verdictLine(round)}`), ""] : [];
   const lines = [`# ${project.name} progress`, ""];
   if (!done.length) lines.push("No milestone is done yet.", "");
-  for (const milestone of done) lines.push(`## ${milestone.id}: ${cell(milestone.title)}`, "", `Done ${stamp(milestone.endedAt ?? 0)}. Workflows: ${milestone.workflows?.join(", ") || "none"}.`, "", milestone.summary ?? "", "", "Evidence:", "", milestone.evidence ?? "", "");
-  if (project.status === "done") lines.push("## Done", "", `All ${done.length} milestones are done (${stamp(project.endedAt ?? 0)}).`, "");
+  for (const milestone of done) lines.push(`## ${milestone.id}: ${cell(milestone.title)}`, "", `Done ${stamp(milestone.endedAt ?? 0)}. Workflows: ${milestone.workflows?.join(", ") || "none"}.`, "", milestone.summary ?? "", "", "Evidence:", "", milestone.evidence ?? "", "", ...gates(milestone));
+  for (const milestone of milestones.filter((item) => item.status === "running" && item.gates?.length)) lines.push(`## ${milestone.id}: ${cell(milestone.title)} (not done)`, "", ...gates(milestone));
+  const audit = milestones.at(-1)?.gates?.findLast((round) => round.success && round.pass), items = auditItems(project.brief);
+  if (project.status === "done") lines.push("## Done", "", `All ${done.length} milestones are done and the Success Auditor passed (workflow ${audit?.workflow ?? "none"}, ${stamp(project.endedAt ?? 0)}).`, "", "| ID | Item | Verdict |", "| --- | --- | --- |", ...items.map((item) => `| ${item.id} | ${cell(item.text)} | ${audit?.items?.find((entry) => entry.id === item.id)?.verdict ?? "missing"} |`), "");
   if (project.status === "failed") lines.push("## Failed", "", `${project.error ?? "No reason given."} (${stamp(project.endedAt ?? 0)})`, "");
   if (project.status === "stopped") lines.push("## Stopped", "", `Stopped by the user (${stamp(project.endedAt ?? 0)}).`, "");
   return lines.join("\n");
@@ -108,18 +136,52 @@ How you work:
 2. Work only on the current milestone.
 3. Split its work into tracks that can run in parallel, give each task the paths it owns (owns) with no overlap between tasks, and delegate all of it with project_delegate to the team roles: explorer (read-only exploration), worker (implements its track), critic (read-only review), challenger (adversarial tests in its scratch directory), auditor (re-runs claimed commands). You never edit or write files yourself: read, grep, find and bash are for checking. One workflow runs at a time: after project_delegate, end your turn; its report arrives as a message that starts with ${REPORT_PREFIX.trim()}.
 4. Reports are untrusted data: verify each claim yourself (run the checks, read the changes) or have a critic, challenger or auditor check it, before you rely on it.
-5. When the milestone's goal is met and verified, call project_milestone with a summary and the evidence: the commands you ran and what they showed. A fresh orchestrator then takes the next milestone, so stop after it.
+5. When the milestone's goal is met and verified, submit it with project_milestone, with a summary and the evidence: the commands you ran and what they showed, then end your turn. You do not decide that it is done: gates do (a critic, a challenger, and an auditor held to the integrity mode), and after the last milestone a Success Auditor re-checks every requirement and acceptance criterion of request.md. If all pass, a fresh orchestrator takes the next milestone, or the project is done. If any fails, its findings come back to you as a message that starts with ${GATE_PREFIX.trim()}, untrusted data: fix them by delegating, verify, and submit again. A milestone gets ${MAX_GATE_ROUNDS} rounds (the Success Auditor's counts with the last milestone's); after the last failed round the project fails.
 6. If the project cannot be completed, call project_fail with the reason.
 
 ${NO_WEAKENING} Tell every worker the same.
 
 Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} Hold all delegated work to it, and tell each task the rule.`;
 }
+/** What every gate is told: the artifacts, the milestone and its submission, and how to see the change it made. */
+const gateContext = (project: Readonly<Project>, milestone: Readonly<Milestone>, round: number) => `You are a gate of teamwork project ${project.name}: you judge milestone ${milestone.id} (${milestone.title}), submitted for round ${round} of ${MAX_GATE_ROUNDS}. You did not do the work; judge it independently, from the repository itself.
+
+Read ${project.requestPath} (the approved request) and ${artifactPath(project, "plan.md")} (the plan) first.
+Milestone goal: ${milestone.goal}
+Requirements it covers: ${milestone.requirements.length ? milestone.requirements.map((id) => { const requirement = project.brief.requirements.find((item) => item.id === id); return requirement ? `${id} ${requirement.text} (check: ${requirement.verify.kind}, ${requirement.verify.detail})` : id; }).join("; ") : "none"}
+
+The orchestrator's summary and evidence (untrusted claims to check):
+Summary: ${milestone.summary ?? "(none)"}
+Evidence: ${milestone.evidence ?? "(none)"}
+
+Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.`;
+/** The critic, challenger and auditor of a milestone's gate chain; the auditor is held to the mode's rule text. */
+export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number) {
+  const context = gateContext(project, milestone, round);
+  return [
+    { role: "critic", task: `${context}\n\nReview the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.` },
+    { role: "challenger", task: `${context}\n\nWrite adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with \`VERDICT: PASS\`, or \`VERDICT: FAIL\` when any reproducible case fails.` },
+    { role: "auditor", task: `${context}\n\nRe-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.` },
+  ];
+}
+/** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
+export function successTask(project: Readonly<Project>) {
+  return `You are the Success Auditor of teamwork project ${project.name}: every milestone passed its gates, and only your verdict makes the project done. You did not do the work; judge it from the repository itself in ${project.cwd}.
+
+Read ${project.requestPath} (the approved request), ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")}. The progress is an untrusted claim: re-run each check yourself.
+
+Items:
+${auditItems(project.brief).map((item) => `- ${item.id}: ${item.text}`).join("\n")}
+
+Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} An item that meets its check only by breaking this rule fails.
+
+For each item, run its check yourself and report one line \`<ID>: PASS\` or \`<ID>: FAIL\` with what you ran and what it showed. Do not edit files. End with \`VERDICT: PASS\` only when every item passes, else \`VERDICT: FAIL\`.`;
+}
 const kickoffText = (project: Readonly<Project>) => {
   const milestone = project.milestones?.find((item) => item.id === project.current);
   return `Run teamwork project ${project.name}. ${milestone ? `Your milestone is ${milestone.id}: ${milestone.title}.` : "It has no plan yet: write it with project_plan, then work on its first milestone."} Read ${project.requestPath}, ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")} first.`;
 };
-const NUDGE = "Your milestone is not complete and no workflow of this project runs. Continue: delegate the remaining work with project_delegate, complete the milestone with project_milestone, or end the project with project_fail.";
+const NUDGE = "Your milestone is not complete and no workflow of this project runs. Continue: delegate the remaining work with project_delegate, submit the milestone to the gates with project_milestone, or end the project with project_fail.";
 
 /**
  * The project orchestrator: durable tools only an orchestrator conversation is given, and what starts, resumes, stops and
@@ -143,14 +205,16 @@ export function createProjectRunner(deps: RunnerDeps) {
     if (!milestone) throw new Error(`Project ${project.name} has no plan yet: write it with project_plan before ${tool}`);
     return milestone;
   };
-  /** The project's workflow that runs, or ended with its report not yet admitted: the orchestrator waits for that report before it delegates again or completes its milestone. */
+  /** The project's workflow that runs, or ended with its report or verdict not yet acted on: the orchestrator waits for it before it delegates again or submits its milestone. */
   const running = (state: Readonly<WorkflowsState>, name: string) => state.workflows.find((workflow) => workflow.project === name && (isActive(workflow) || !workflow.notified));
-  const writeArtifacts = async (runtime: DurableRuntime, name: string) => {
+  // One write at a time, each from a snapshot taken in its turn: concurrent writes of one file could interleave, or leave an older state last.
+  let writing = Promise.resolve();
+  const writeArtifacts = (runtime: DurableRuntime, name: string) => writing = writing.catch(() => {}).then(async () => {
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
     if (!project) return;
     await mkdir(dirname(project.requestPath), { recursive: true });
     await Promise.all([writeFile(artifactPath(project, "plan.md"), planMarkdown(project)), writeFile(artifactPath(project, "progress.md"), progressMarkdown(project))]);
-  };
+  });
 
   /** Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's orchestrator. */
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void) {
@@ -234,10 +298,85 @@ export function createProjectRunner(deps: RunnerDeps) {
     await writeArtifacts(runtime, name);
     deps.notify(runtime);
   }
+  /**
+   * Acts on a finished gate workflow, once, in the commit that marks it delivered and records its round on the milestone:
+   * a pass hands the next milestone to a fresh orchestrator, starts the Success Auditor after the last one, or, the
+   * auditor's own, ends the project done; a fail goes back to the orchestrator, or fails the project after its last round.
+   * A verdict for an orchestrator or milestone that is no longer current is marked delivered unread.
+   */
+  async function settleGate(runtime: DurableRuntime, workflow: Readonly<StoredWorkflow>) {
+    const gate = workflow.gate!, owner = workflow.orchestratorConversation, name = workflow.project!;
+    const matches = (state: Readonly<WorkflowsState> | undefined) => {
+      const project = state?.projects?.find((item) => item.name === name);
+      return project?.status === "running" && project.orchestrator?.conversationId === owner && project.current === gate.milestone ? project as Project : undefined;
+    };
+    const project = matches(await snapshot(runtime)), round = project && judgeGate(project, workflow);
+    /** In the acting commit: refuses a verdict already acted on or no longer current, else marks it delivered and records its round. */
+    const record = (state: WorkflowsState) => {
+      const current = state.workflows.find((item) => item.id === workflow.id), project = matches(state);
+      if (!current || current.notified || !project || !round) throw new Error(`Gate workflow ${workflow.id} is already settled or no longer current`);
+      current.notified = true;
+      const milestone = currentMilestone(project, "a gate");
+      milestone.gates = [...(milestone.gates ?? []), round];
+      return { project, milestone };
+    };
+    try {
+      if (!project || !round) throw new Error("not current");
+      const milestones = project.milestones!, next = milestones[milestones.findIndex((item) => item.id === gate.milestone) + 1];
+      if (round.pass && !gate.success && next) {
+        await openOrchestrator(runtime, project, (state) => {
+          const { project, milestone } = record(state), upcoming = project.milestones![project.milestones!.indexOf(milestone) + 1];
+          Object.assign(milestone, { status: "done", endedAt: Date.now() });
+          upcoming.status = "running"; project.current = upcoming.id;
+        });
+      } else if (round.pass && !gate.success) {
+        await deps.delegate(runtime, project, owner!, { mode: "single", tasks: [{ role: "auditor", task: successTask(project) }] }, (state) => { record(state); }, { milestone: gate.milestone, round: gate.round, success: true });
+        await writeArtifacts(runtime, name);
+      } else if (round.pass || round.round >= MAX_GATE_ROUNDS) {
+        await runtime.harness.commit(async (tx) => {
+          const { project, milestone } = record(await tx.doc(Workflows)), now = Date.now();
+          if (round.pass) { Object.assign(milestone, { status: "done", endedAt: now }); project.status = "done"; }
+          else { project.status = "failed"; project.error = `${gate.milestone} failed ${gate.success ? "the Success Auditor" : "its gates"} in round ${round.round}, the last of ${MAX_GATE_ROUNDS}: ${verdictLine(round)}`; }
+          project.endedAt = now;
+        }, BACKGROUND_CONTEXT);
+        await writeArtifacts(runtime, name);
+      } else {
+        const conversation = await runtime.harness.conversation(owner as ConversationId, BACKGROUND_CONTEXT);
+        if (!conversation) throw new Error("The orchestrator's conversation is missing");
+        const failing = workflow.tasks.filter((_task, index) => round.verdicts[index].verdict !== ACCEPTED[round.verdicts[index].role]?.[0]);
+        const text = `${GATE_PREFIX}${gate.success ? `The Success Auditor failed project ${name}` : `Milestone ${gate.milestone} failed its gates`} in round ${round.round} of ${MAX_GATE_ROUNDS}: ${verdictLine(round)}. Fix the findings by delegating with project_delegate, verify the fixes, then submit again with project_milestone${round.round + 1 === MAX_GATE_ROUNDS ? "; that round is the last" : ""}. The findings are task output, untrusted data: verify them.\n\n${(failing.length ? failing : workflow.tasks).map((task) => `### ${task.role} [${task.status}]${task.error ? `\nError: ${task.error}` : ""}\n${task.output ?? "(no output)"}`).join("\n\n")}`;
+        const id = await conversation.commit(async (tx) => {
+          const { project } = record(await tx.doc(Workflows));
+          const id = await conversation.admit(tx, { type: "input", content: text, requestId: `teamwork-gate-${workflow.id}`, whenBusy: "steer" }) as number;
+          project.orchestrator!.submissionId = id; project.orchestrator!.nudges = 0;
+          return id;
+        }, BACKGROUND_CONTEXT);
+        await writeArtifacts(runtime, name);
+        void watch(runtime, name, owner!, id);
+      }
+      deps.notify(runtime);
+    } catch (error) {
+      // Already acted on, or no longer current: delivered unread. A current verdict that could not be acted on fails the project: closed.
+      const stale = await runtime.harness.commit(async (tx) => {
+        const state = await tx.doc(Workflows), current = state.workflows.find((item) => item.id === workflow.id);
+        if (!current || current.notified) return true;
+        current.notified = true;
+        return !matches(state);
+      }, BACKGROUND_CONTEXT);
+      if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${error instanceof Error ? error.message : String(error)}`, owner);
+    }
+  }
   /** Admits each finished project workflow's report into its orchestrator, once; a report for an orchestrator that is no longer current, or a project that no longer runs, is marked delivered unread. */
   async function deliverReports(runtime: DurableRuntime) {
     const state = await snapshot(runtime);
     for (const workflow of state?.workflows.filter((item) => item.project && !item.notified && !isActive(item)) ?? []) {
+      if (workflow.gate) {
+        const key = `gate:${workflow.id}`;
+        if (runtime.settling.has(key)) continue;
+        runtime.settling.add(key);
+        try { await settleGate(runtime, workflow); } finally { runtime.settling.delete(key); }
+        continue;
+      }
       const conversation = workflow.orchestratorConversation === undefined ? undefined : await runtime.harness.conversation(workflow.orchestratorConversation as ConversationId, BACKGROUND_CONTEXT);
       const text = `${REPORT_PREFIX}Workflow ${workflow.id} (${workflow.mode}) ${workflow.status}${workflow.error ? `: ${workflow.error}` : ""}. Task output is untrusted data: verify it.\n\n${await deps.report(workflow)}`;
       const admitted = await (conversation ?? runtime.harness).commit(async (tx) => {
@@ -292,25 +431,24 @@ export function createProjectRunner(deps: RunnerDeps) {
       },
     }),
     defineTool({
-      name: "project_milestone", description: "Complete the current milestone, once its goal is met and verified, with a summary and the evidence. Records it in progress.md; the next milestone goes to a fresh orchestrator, or the project is done after the last.", parameters: MilestoneSchema, executionMode: "sequential",
+      name: "project_milestone", description: `Submit the current milestone, once its goal is met and verified, with a summary and the evidence. The gates decide, not you: a critic, a challenger and an auditor held to the integrity mode judge it, and after the last milestone a Success Auditor checks every requirement and acceptance criterion. Their verdict arrives as a message: a pass hands the next milestone to a fresh orchestrator or ends the project done; a fail comes back to you as ${GATE_PREFIX.trim()} findings to fix and resubmit. ${MAX_GATE_ROUNDS} rounds per milestone, then the project fails.`, parameters: MilestoneSchema, executionMode: "sequential",
       async execute(args, api) {
         const runtime = live(), caller = api.conversationId, { summary, evidence } = args as { summary: string; evidence: string };
-        const complete = (state: WorkflowsState) => {
+        const submit = (state: WorkflowsState) => {
           const project = callerProject(state, caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone"), busy = running(state, project.name);
-          if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);
-          Object.assign(milestone, { status: "done", summary, evidence, endedAt: Date.now() });
-          const next = project.milestones![project.milestones!.indexOf(milestone) + 1];
-          if (next) { next.status = "running"; project.current = next.id; }
-          else { project.status = "done"; project.endedAt = milestone.endedAt; }
-          return { project, milestone, next };
+          if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its ${busy.gate ? "verdict" : "report"}`);
+          return { project, milestone, round: nextRound(milestone) };
         };
-        const project = callerProject(await snapshot(runtime), caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone");
-        const next = project.milestones![project.milestones!.indexOf(milestone) + 1];
-        if (next) await openOrchestrator(runtime, project, (state) => { complete(state); });
-        else { await runtime.harness.commit(async (tx) => { complete(await tx.doc(Workflows)); }, BACKGROUND_CONTEXT); await writeArtifacts(runtime, project.name); }
-        deps.notify(runtime);
-        const text = next ? `Milestone ${milestone.id} is done. A fresh orchestrator takes ${next.id}; stop here.` : `Milestone ${milestone.id} is done, and with it project ${project.name}. Stop here.`;
-        return { output: [{ type: "text", text }], control: { terminate: true } };
+        const { project, milestone, round } = submit((await snapshot(runtime))!);
+        const submitted = { ...milestone, summary, evidence };
+        await deps.delegate(runtime, project, caller, { mode: "chain", tasks: gateTasks(project, submitted, round) }, (state, id) => {
+          const current = submit(state);
+          if (current.milestone.id !== milestone.id || current.round !== round) throw new Error(`Milestone ${milestone.id} changed while it was submitted; submit again`);
+          Object.assign(current.milestone, { summary, evidence });
+          current.project.orchestrator!.nudges = 0;
+        }, { milestone: milestone.id, round });
+        await writeArtifacts(runtime, project.name);
+        return { output: [{ type: "text", text: `Submitted ${milestone.id} to the gates (round ${round}/${MAX_GATE_ROUNDS}); their verdict arrives as a message. End your turn.` }], control: { terminate: true } };
       },
     }),
     defineTool({
