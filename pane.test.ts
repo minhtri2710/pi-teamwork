@@ -10,15 +10,15 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 test("the pane lists workflows, follows pushed changes, answers the selected one's parked call, and cancels on y", async () => {
   initTheme();
   let workflows: PaneWorkflow[] = [
-    { id: "w1", title: "w1 parallel running · worker", active: true, parked: [{ taskId: 7, command: "git push" }, { taskId: 9, command: "git rebase main" }] },
-    { id: "w2", title: "w2 single done · scout", active: false, parked: [] },
+    { id: "w1", title: "w1 parallel 0/1 · worker", mark: "●", cwd: "/work/repo", active: true, parked: [{ taskId: 7, command: "git push" }, { taskId: 9, command: "git rebase main" }] },
+    { id: "w2", title: "w2 single 1/1 · scout", mark: "✓", cwd: "/work/other", active: false, parked: [] },
   ];
   const decided: unknown[] = [], cancelled: string[] = [], notices: string[] = [], details: string[] = [];
   let changed: (() => void) | undefined, unsubscribed = false;
   const source = {
     load: async () => workflows,
     subscribe: (listener: () => void) => { changed = listener; return () => { unsubscribed = true; }; },
-    detail: async (id: string) => { details.push(id); return Array.from({ length: 60 }, (_, index) => `${id} line ${index + 1}`); },
+    detail: async (id: string) => { details.push(id); return Array.from({ length: 60 }, (_, index) => ({ kind: "detail" as const, text: `${id} line ${index + 1}` })); },
     decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; },
     cancel: async (id: string) => { cancelled.push(id); },
   };
@@ -31,7 +31,7 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
       let closed = false;
       await tick();
       const screen = pane.render(100).join("\n");
-      assert.match(screen, /1 active · 2 total · 2 awaiting approval/);
+      assert.match(screen, /Teamwork · 1 running · 2 total · 2 awaiting approval/);
       assert.match(screen, /teamwork:7 waits: git push/);
       assert.match(screen, /a\/d allow\/deny/);
       // A closed frame: every row starts and ends on a border.
@@ -82,11 +82,46 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
   assert.match(notices.at(-1)!, /requires interactive mode/);
 });
 
+test("the pane paints a workflow's detail by kind, and its rule names the directory", async () => {
+  initTheme();
+  const source = {
+    load: async () => [{ id: "w1", title: "w1 parallel 1/2 · scout ×2 · 1m05s", mark: "●", cwd: "/work/repo", active: true, parked: [] }],
+    subscribe: () => () => {},
+    detail: async () => [
+      { kind: "header" as const, text: "Workflow w1 · parallel · running" },
+      { kind: "error" as const, text: "boom" },
+      { kind: "running" as const, text: "● scout #1  running  1m05s", dim: "job abc" },
+      { kind: "detail" as const, text: "   last call: bash git status" },
+      { kind: "warning" as const, text: "   [gate warning: x]" },
+    ],
+    cancel: async () => {},
+  };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bg: (_color: string, text: string) => text };
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, theme, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        const screen = pane.render(100).join("\n");
+        assert.match(screen, /<accent>Workflow w1 · parallel · running<\/accent>/);
+        assert.match(screen, /<error>boom<\/error>/);
+        assert.match(screen, /<accent>● scout #1  running  1m05s<\/accent><dim>  job abc<\/dim>/);
+        assert.match(screen, /<dim>   last call: bash git status<\/dim>/);
+        assert.match(screen, /<warning>   \[gate warning: x\]<\/warning>/);
+        assert.match(screen, /├─+┤|├.*\/work\/repo/);
+        assert.match(screen, /● w1 parallel 1\/2 · scout ×2 · 1m05s/);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});
+
 test("a parked command longer than the pane is allowed only after its end has been on screen", async () => {
   initTheme();
   const command = [...Array.from({ length: 200 }, (_, index) => `echo step ${index + 1}`), "git push --force"].join("\n");
   const decided: unknown[] = [];
-  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; }, cancel: async () => {} };
+  const source = { load: async () => [{ id: "w1", title: "w1", mark: "●", cwd: "/", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => [{ kind: "detail" as const, text: "detail" }], decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; }, cancel: async () => {} };
   const ui = {
     notify: () => {},
     custom: async (factory: Function) => {
@@ -111,9 +146,9 @@ test("a parked command longer than the pane is allowed only after its end has be
 
 test("the pane shows the empty state once every workflow is gone, instead of the last list", async () => {
   initTheme();
-  let workflows: PaneWorkflow[] = [{ id: "w1", title: "w1 single running · scout", active: true, parked: [] }];
+  let workflows: PaneWorkflow[] = [{ id: "w1", title: "w1 single 0/1 · scout", mark: "●", cwd: "/", active: true, parked: [] }];
   let changed: (() => void) | undefined;
-  const source = { load: async () => workflows, subscribe: (listener: () => void) => { changed = listener; return () => {}; }, detail: async (id: string) => [`${id} detail`], cancel: async () => {} };
+  const source = { load: async () => workflows, subscribe: (listener: () => void) => { changed = listener; return () => {}; }, detail: async (id: string) => [{ kind: "detail" as const, text: `${id} detail` }], cancel: async () => {} };
   const ui = {
     notify: () => {},
     custom: async (factory: Function) => {
@@ -125,7 +160,7 @@ test("the pane shows the empty state once every workflow is gone, instead of the
       changed!();
       await tick();
       const screen = pane.render(100).join("\n");
-      assert.match(screen, /0 active · 0 total/);
+      assert.match(screen, /Teamwork · 0 running · 0 total/);
       assert.match(screen, /No teamwork workflows\./);
       assert.doesNotMatch(screen, /w1/);
       assert.doesNotMatch(screen, /x cancel/);
@@ -139,7 +174,7 @@ test("the pane shows the empty state once every workflow is gone, instead of the
 
 test("a note's control characters never reach the screen", async () => {
   initTheme();
-  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command: "ls" }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async () => "bad\u001b[31mred", cancel: async () => {} };
+  const source = { load: async () => [{ id: "w1", title: "w1", mark: "●", cwd: "/", active: true, parked: [{ taskId: 7, command: "ls" }] }], subscribe: () => () => {}, detail: async () => [{ kind: "detail" as const, text: "detail" }], decide: async () => "bad\u001b[31mred", cancel: async () => {} };
   const ui = {
     notify: () => {},
     custom: async (factory: Function) => {
@@ -162,7 +197,7 @@ test("a note's control characters never reach the screen", async () => {
 test("PageDown over a parked command moves by the rows the pane shows, so no line is skipped", async () => {
   initTheme();
   const command = Array.from({ length: 80 }, (_, index) => `echo step ${index + 1}`).join("\n");
-  const source = { load: async () => [{ id: "w1", title: "w1", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => ["detail"], decide: async () => "ok", cancel: async () => {} };
+  const source = { load: async () => [{ id: "w1", title: "w1", mark: "●", cwd: "/", active: true, parked: [{ taskId: 7, command }] }], subscribe: () => () => {}, detail: async () => [{ kind: "detail" as const, text: "detail" }], decide: async () => "ok", cancel: async () => {} };
   const ui = {
     notify: () => {},
     custom: async (factory: Function) => {

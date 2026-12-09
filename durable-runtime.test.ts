@@ -111,6 +111,7 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { describeWorkflow, groupParked } = await import("./index.ts");
+  const { plainDetail } = await import("./pane.ts");
   const repo = await mkdtemp(join(tmpdir(), "teamwork-"));
   try {
     execFileSync("git", ["init", "-q", repo]);
@@ -122,14 +123,59 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
     const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
     // One worker parks two parallel calls; both are listed, oldest first.
     const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
-    const text = await describeWorkflow(runtime, workflow, state, parked);
-    assert.match(text, /worker \[awaiting approval\]/);
+    const lines = await describeWorkflow(runtime, workflow, state, parked);
+    assert.deepEqual(lines.filter((line) => line.kind === "approval").map((line) => line.text.trim().split(" waits")[0]), ["! worker #1  awaiting approval", "teamwork:12", "teamwork:14"]);
+    assert.equal(lines.find((line) => line.text.includes("awaiting approval"))!.dim, "job j1");
+    const text = plainDetail(lines);
+    assert.match(text, /worker #1  awaiting approval  job j1/);
     assert.match(text, /teamwork:12 waits: rm -rf build[^\n]*\n[^\n]*teamwork:14 waits: git push/);
     assert.match(text, /1 running, 0 queued/);
     assert.match(text, /: 1 uncommitted file\b/);
+    assert.equal(lines.find((line) => line.text.includes("uncommitted file"))!.kind, "detail");
     await closeDurableRuntime(ctx, "pi-teamwork-test");
   } finally {
     await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("a running task's detail says when its worker last wrote and what its last call did, in words rather than JSON", async () => {
+  const { Workflows, describeWorkflow, workflowStatus } = await import("./index.ts");
+  const { plainDetail } = await import("./pane.ts");
+  const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
+  const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { Type } = await import("typebox");
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const Tools = defineExtension({ name: "test-tools", tools: [defineTool({ name: "bash", description: "bash", parameters: Type.Object({ command: Type.String() }), execute: async () => { await held; return { output: [{ type: "text", text: "ok" }] }; } })] });
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork", [Tools]);
+  try {
+    const faux = fauxProvider();
+    runtime.models.setProvider(faux.provider);
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "git status\n--short", timeout: 30 })], { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+    const model = faux.getModel();
+    const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [Tools] } }, BACKGROUND_CONTEXT);
+    const submission = await conversation.submit({ type: "input", content: "go" }, BACKGROUND_CONTEXT);
+    const running = async () => (await runtime.harness.inspect(BACKGROUND_CONTEXT)).tasks.filter(({ record }) => record.kind === "pi.tool" && record.state.status === "running").length;
+    while (await running() < 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    const task = { role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status: "running", jobId: "j", startedAt: Date.now() - 65_000 };
+    await runtime.harness.commit(async (tx) => {
+      const state = await tx.doc(Workflows);
+      state.workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", startedAt: Date.now() - 65_000, tasks: [task] } as any);
+      state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, prompt: "go", conversationId: conversation.id, submissionId: submission.id, status: "running" } as any);
+    }, BACKGROUND_CONTEXT);
+    const state = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
+    const lines = await describeWorkflow(runtime, state.workflows[0], state, new Map());
+    assert.deepEqual(lines.slice(1, 2).map((line) => [line.kind, line.text, line.dim]), [["running", "● scout  running  1m05s", "job j"]]);
+    assert.deepEqual(lines.filter((line) => line.text.includes("last call")).map((line) => [line.kind, line.text]), [["detail", "   last call: bash git status --short"]]);
+    assert.ok(lines.some((line) => line.kind === "detail" && /^ {3}last activity \d+s ago$/.test(line.text)), "when the worker last wrote");
+    // The model reads the same lines as plain text.
+    assert.match(plainDetail(lines), /scout  running  1m05s  job j\n {3}last activity \d+s ago\n {3}last call: bash git status --short/);
+    assert.doesNotMatch(plainDetail(lines), /"command"/);
+    assert.match(await workflowStatus(runtime, "w"), /last call: bash git status --short/);
+  } finally {
+    release();
+    await closeDurableRuntime(ctx, "pi-teamwork");
   }
 });
 
@@ -742,9 +788,9 @@ test("review fixes: the pane renders safely at narrow widths", async () => {
     },
   };
   await openTeamworkPane(ctx, {
-    load: async () => [{ id: "w1", title: "Very long workflow title here", active: false, parked: [] }],
+    load: async () => [{ id: "w1", title: "Very long workflow title here", mark: "○", cwd: "/", active: false, parked: [] }],
     subscribe: () => () => {},
-    detail: async () => ["detail line"],
+    detail: async () => [{ kind: "detail" as const, text: "detail line" }],
     cancel: async () => {},
   });
   assert.ok(capturedRender);

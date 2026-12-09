@@ -19,10 +19,10 @@ import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerC
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { assistantText, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, finishCancelling, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
-import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
+import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
+import { openTeamworkPane, plainDetail, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 
 const MAX_TASKS = 8;
@@ -420,16 +420,22 @@ export async function uncommittedWork(cwd: string): Promise<string[]> {
   return dirty.filter((line) => line !== undefined);
 }
 
-/** What a workflow's tasks are doing: status, a parked approval, the last tool call and when the worker last wrote. */
-export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>) {
-  const lines = [`Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.error ? ` · ${workflow.error}` : ""} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}`];
+/** What a workflow's tasks are doing: status, time, a parked approval, the last tool call and when the worker last wrote. */
+export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>): Promise<DetailLine[]> {
+  const now = Date.now();
+  const lines: DetailLine[] = [{ kind: "header", text: `Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}` }];
+  if (workflow.error) lines.push({ kind: "error", text: workflow.error });
+  const names = taskNames(workflow.tasks);
   for (const [index, task] of workflow.tasks.entries()) {
     const job = state.jobs.find((item) => item.id === task.jobId);
     const approvals = job && task.status === "running" ? parked.get(job.conversationId) ?? [] : [];
-    lines.push(`${index + 1}. ${task.role} [${approvals.length ? "awaiting approval" : task.status}]${job ? ` job ${job.id}` : ""}${task.error ? ` · ${task.error}` : ""}`);
+    const time = task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);
+    lines.push({ kind: approvals.length ? "approval" : task.status, text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval" : task.status}${time ? `  ${time}` : ""}`, ...(job ? { dim: `job ${job.id}` } : {}) });
+    if (task.status === "pending") lines.push({ kind: "detail", text: `   ${brief(task.task)}` });
+    if (task.error) lines.push({ kind: "failed", text: `   ${task.error}` });
     // The command first, so a narrow pane cuts the commands' names rather than what waits.
-    if (task.gateNote) lines.push(`   [gate warning: ${task.gateNote}]`);
-    for (const approval of approvals) lines.push(`   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · answer it in its prompt`);
+    if (task.gateNote) lines.push({ kind: "warning", text: `   [gate warning: ${task.gateNote}]` });
+    for (const approval of approvals) lines.push({ kind: "approval", text: `   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · answer it in its prompt` });
     if (!job || task.status !== "running") continue;
     const conversation = await runtime.harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
     const recent = conversation ? (await conversation.entries({ order: "descending" }, 20, undefined, BACKGROUND_CONTEXT)).items : [];
@@ -437,15 +443,15 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     const newest = recent.flatMap((entry) => [...entry.model ?? []].reverse());
     const stamped = newest.find((message) => typeof (message as { timestamp?: unknown }).timestamp === "number") as { timestamp: number } | undefined;
     const call = newest.flatMap((message) => message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall").reverse() : []).at(0);
-    if (stamped) lines.push(`   last activity ${Math.round((Date.now() - stamped.timestamp) / 1000)}s ago`);
-    if (call) lines.push(`   last tool call: ${call.name} ${preview(JSON.stringify(call.arguments) ?? "")}`);
+    if (stamped) lines.push({ kind: "detail", text: `   last activity ${formatElapsed(now - stamped.timestamp)} ago` });
+    if (call) lines.push({ kind: "detail", text: `   last call: ${call.name} ${callSummary(call.name, call.arguments)}` });
   }
   if (workflow.tasks.some((task) => task.status === "failed" || task.status === "aborted")) {
     const dirty = await uncommittedWork(workflow.cwd);
-    if (dirty.length) lines.push("Uncommitted changes, possibly a stopped worker's partial work:", ...dirty.map((line) => `  ${line}`));
+    if (dirty.length) lines.push({ kind: "section", text: "Uncommitted changes, possibly a stopped worker's partial work:" }, ...dirty.map((line) => ({ kind: "detail" as const, text: `  ${line}` })));
   }
   // Worker text (errors, tool calls) reaches the terminal through these lines: no escape sequence of it may run there.
-  return lines.map(replaceControlCharacters).join("\n");
+  return lines.map((line) => ({ ...line, text: replaceControlCharacters(line.text), ...(line.dim ? { dim: replaceControlCharacters(line.dim) } : {}) }));
 }
 
 export async function workflowStatus(runtime: DurableRuntime, id?: string) {
@@ -455,7 +461,7 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
   const parked = parkedByConversation();
-  return (await Promise.all(chosen.map((workflow) => describeWorkflow(runtime, workflow, state, parked)))).join("\n\n");
+  return (await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked))))).join("\n\n");
 }
 
 const PANE_WORKFLOWS = 10;
@@ -472,7 +478,9 @@ function paneSource(runtime: DurableRuntime) {
       return shown.map((workflow) => ({
         id: workflow.id,
         active: isActive(workflow),
-        title: `${workflow.id} ${workflow.mode} ${workflow.status} · ${workflow.tasks.map((task) => task.role).join(", ")}`,
+        mark: workflow.status === "done" ? MARK.done : workflow.status === "failed" ? MARK.failed : workflow.status === "cancelled" ? MARK.aborted : MARK.running,
+        title: [`${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`, rolesSummary(workflow.tasks), ...(workflow.startedAt === undefined ? [] : [formatElapsed((isActive(workflow) ? Date.now() : Math.max(workflow.startedAt, ...workflow.tasks.map((task) => task.endedAt ?? 0))) - workflow.startedAt)])].join(" · "),
+        cwd: workflow.cwd,
         parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
       }));
     },
@@ -491,10 +499,10 @@ function paneSource(runtime: DurableRuntime) {
       return () => { stopped = true; unsubscribe(); release(); void watch?.stop(); };
     },
     // Only the selected workflow reads worker transcripts and git, so a refresh stays cheap with many workflows.
-    async detail(workflowId: string): Promise<string[]> {
+    async detail(workflowId: string): Promise<DetailLine[]> {
       const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
       const workflow = state?.workflows.find((item) => item.id === workflowId);
-      return workflow ? (await describeWorkflow(runtime, workflow, state!, parkedByConversation())).split("\n") : [];
+      return workflow ? await describeWorkflow(runtime, workflow, state!, parkedByConversation()) : [];
     },
     ...(host ? { decide: (taskId: number, allow: boolean) => host.decide("teamwork", taskId, allow) } : {}),
     cancel: (workflowId: string) => cancelWorkflows(runtime, new Set([workflowId])),

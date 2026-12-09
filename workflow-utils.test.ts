@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText, chainContext, gateNotes, pickModel, worktreeTasks } from "./workflow-utils.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
+import { assistantText, callSummary, chainContext, gateNotes, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, rolesSummary, taskNames, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
 
 test("a workflow with a task still running is never prunable, whatever its status", () => {
   for (const status of ["failed", "cancelled", "done"] as const) assert.equal(prunable({ status, tasks: [{ status: "done" }, { status: "running" }] }), false, status);
@@ -133,6 +133,24 @@ test("the checklist paints a header and a line per task, numbers repeated roles,
   assert.equal(brief("Repos: /Users/me/Work/pi-swarm and ~/x/pi-schedule.\n Fix ./src/a.ts"), "Repos: pi-swarm and pi-schedule. Fix a.ts");
   assert.equal(brief("Edit src/foo/bar.ts and (docs/x.md)"), "Edit bar.ts and (x.md)");
   assert.equal(brief("See https://example.com/a/b/c.html and the a/b/c.ts"), "See https://example.com/a/b/c.html and the c.ts");
+});
+
+test("a tool call is summarised by its main argument, not as JSON", () => {
+  assert.equal(callSummary("bash", { command: "git push\n--force", timeout: 5 }), "git push --force");
+  assert.equal(callSummary("read", { path: "/a/b.ts", offset: 3 }), "/a/b.ts");
+  assert.equal(callSummary("edit", { path: "/a/b.ts", edits: [] }), "/a/b.ts");
+  assert.equal(callSummary("grep", { pattern: "needle", path: "src" }), "needle");
+  assert.equal(callSummary("codemode", { code: "\n// look\n  const r = await tools.read({ path: 'x' });\nreturn r;" }), "const r = await tools.read({ path: 'x' });");
+  assert.equal(callSummary("mcp__x__y", { a: 1 }), '{"a":1}');
+  assert.equal(callSummary("bash", undefined), "");
+});
+
+test("a workflow's roles are grouped with counts, and a repeated role is numbered", () => {
+  const tasks = ["scout", "worker", "worker", "scout", "worker"].map((role) => ({ role }));
+  assert.equal(rolesSummary(tasks), "scout ×2, worker ×3");
+  assert.equal(rolesSummary(tasks.slice(0, 2)), "scout, worker");
+  assert.deepEqual(taskNames(tasks), ["scout #1", "worker #1", "worker #2", "scout #2", "worker #3"]);
+  assert.deepEqual(taskNames(tasks.slice(0, 2)), ["scout", "worker"]);
 });
 
 test("a task's model comes from the task, else its role, else the session", () => {

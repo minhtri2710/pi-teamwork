@@ -1,5 +1,6 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { GATE_NOTE_KIND } from "./gates.ts";
 
 /** The text of every assistant message of an entry: a run's answer entry may hold several. */
@@ -60,4 +61,17 @@ export const PEER_PREFIX = "[teamwork #";
 /** A peer message as the receiver and the transcript see it. Every body line is indented, so no message can start a line with a header of its own and pass as another peer's. */
 export function peerLine(message: { seq: number; from: string; to: string; text: string }) {
   return `${PEER_PREFIX}${message.seq} from ${message.from} to ${message.to}]\n${message.text.split("\n").map((line) => `  ${replaceControlCharacters(line)}`).join("\n")}`;
+}
+
+/** The first line of a script that says something: not blank, not a comment. */
+const firstCodeLine = (code: string) => code.split("\n").map((line) => line.trim()).find((line) => line && !/^(\/\/|\/\*|\*|#)/.test(line)) ?? "";
+/**
+ * A tool call as a person reads it: bash by its command, file tools by their path, searches by their pattern, code mode by
+ * the first line of its script, any other tool by its compact arguments.
+ */
+export function callSummary(name: string, args: unknown): string {
+  const input = typeof args === "object" && args !== null ? args as Record<string, unknown> : {};
+  const text = (key: string) => typeof input[key] === "string" ? input[key] as string : undefined;
+  const main = name === "bash" ? text("command") : name === "read" || name === "edit" || name === "write" ? text("path") : name === "grep" || name === "find" ? text("pattern") ?? text("query") : name === "codemode" ? firstCodeLine(text("code") ?? "") : undefined;
+  return preview(main ?? JSON.stringify(args) ?? "");
 }
