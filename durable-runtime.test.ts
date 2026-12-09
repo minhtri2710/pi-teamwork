@@ -841,8 +841,8 @@ test("a worker of a parallel workflow messages a running peer; an unknown peer, 
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
-/** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` as the UI answers it (no UI when omitted). */
-async function projectSession(select?: (title: string, options: string[]) => Promise<string | undefined>) {
+/** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` and `editor` as the UI answers them (no UI when `select` is omitted). */
+async function projectSession(select?: (title: string, options: string[]) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -851,7 +851,7 @@ async function projectSession(select?: (title: string, options: string[]) => Pro
   execFileSync("git", ["init", "-q", repo]);
   const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
-  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); } };
+  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
   const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
   const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
@@ -901,14 +901,14 @@ test("without UI a proposal stays a draft until /teamwork approve, and an approv
   } finally { await session.close(); }
 });
 
-test("with UI the request is shown for approval: Approve approves it, Revise or a dismissal keeps it a draft", async () => {
+test("with UI the request is shown for approval: Approve approves it, a cancelled Revise or a dismissal keeps it a draft", async () => {
   const answers: (string | undefined)[] = ["Revise", undefined, "Approve"];
   const session = await projectSession(async () => answers.shift());
   try {
     for (const expected of ["draft", "draft"]) {
       const result = await session.propose();
       assert.equal(result.details.status, expected);
-      assert.match(result.content[0].text, /Ask the user what to change, then propose it again/);
+      assert.match(result.content[0].text, /stays a draft at .*Ask the user in chat what to change, then propose it again/);
       assert.equal((await session.projects())[0].status, "draft");
     }
     assert.equal((await session.propose()).details.status, "approved");
@@ -916,6 +916,24 @@ test("with UI the request is shown for approval: Approve approves it, Revise or 
     const title = session.titles.at(-1)!;
     assert.match(title, /^Approve teamwork project sum-cli\?\n/);
     assert.match(title, /^\| R2 \| rejects non-integers with exit 2 \| tests \| node --test \|$/m, "the whole request, line by line");
+  } finally { await session.close(); }
+});
+
+test("Revise asks in an editor what should change: typed changes go back to the model, a cancelled or empty editor keeps the draft", async () => {
+  const changes: (string | undefined)[] = ["  audience: me and the team\n", undefined, " \n"];
+  const session = await projectSession(async () => "Revise", async () => changes.shift());
+  try {
+    const revised = await session.propose();
+    assert.equal(revised.details.status, "draft");
+    assert.equal(revised.content[0].text, "The user asked for these changes: audience: me and the team. Apply them and propose again.");
+    assert.equal(session.titles.at(-1), "What should change in project sum-cli?");
+    for (let i = 0; i < 2; i++) {
+      const kept = await session.propose();
+      assert.equal(kept.details.status, "draft");
+      assert.match(kept.content[0].text, /gave no changes; it stays a draft at .*Ask the user in chat what to change/);
+    }
+    assert.equal((await session.projects())[0].status, "draft");
+    assert.equal(session.titles.filter((title) => title === "What should change in project sum-cli?").length, 3);
   } finally { await session.close(); }
 });
 

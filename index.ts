@@ -538,7 +538,7 @@ ${goal}
    - which of these shortcuts are off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}.
    Ask a further round only for what is still unclear. Specify what, not how: record the outcomes the user wants, not a design or an implementation.
 2. Call teamwork_project with action "propose": a short slug name, the objective, purpose, audience, requirements R1, R2, ... each with its check, the acceptance criteria and the ruled-out shortcuts. It writes .teamwork/<name>/request.md and asks the user to approve it.
-3. When the user asks for changes, ask what to change, then propose again. Stop once the project is approved or left as a draft.`;
+3. When the user revises the proposal, the tool result carries the changes they typed: apply them and propose again. When it says they gave none, ask in chat what to change, then propose again. Stop once the project is approved or left as a draft.`;
 
 const PANE_WORKFLOWS = 10;
 const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };
@@ -863,7 +863,9 @@ export default function (pi: ExtensionAPI) {
         const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) });
         return { content: [{ type: "text", text: approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.` }], details: { ...details, status: approved.status } };
       }
-      return { content: [{ type: "text", text: `The user did not approve project ${brief.name}; it stays a draft at ${requestPath}. Ask the user what to change, then propose it again.` }], details: { ...details, status: "draft" } };
+      const changes = choice === "Revise" ? (await ctx.ui.editor(`What should change in project ${brief.name}?`))?.trim() : undefined;
+      if (changes) return { content: [{ type: "text", text: `The user asked for these changes: ${changes}. Apply them and propose again.` }], details: { ...details, status: "draft" } };
+      return { content: [{ type: "text", text: `The user did not approve project ${brief.name} and gave no changes; it stays a draft at ${requestPath}. Ask the user in chat what to change, then propose it again.` }], details: { ...details, status: "draft" } };
     },
   });
   pi.registerCommand("teamwork", { description: "Open the teamwork pane, scope a project with /teamwork <goal>, or run status, projects, approve <name>, stop <name>, cancel", getArgumentCompletions: (prefix) => {
