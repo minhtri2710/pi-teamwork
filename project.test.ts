@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { integrityMode, MODE_RULES, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
+import { integrityMode, MODE_RULES, parseVerdict, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
   name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me",
@@ -22,6 +22,16 @@ test("validateBrief accepts a valid brief and names a duplicate id and a bad slu
   for (const name of ["Sum_CLI", "", "a".repeat(49)]) assert.ok(validateBrief(brief({ name })).some((error) => error.startsWith("name")), name);
   assert.ok(validateBrief(brief({ requirements: [] })).some((error) => error.startsWith("requirements")));
   assert.ok(validateBrief(brief({ acceptance: [" "] })).some((error) => error.startsWith("acceptance 1")));
+});
+
+test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or no verdict fails closed", () => {
+  const critic = ["APPROVE", "REVISE"] as const;
+  assert.deepEqual(parseVerdict("VERDICT: REVISE\nfixed\n**VERDICT: APPROVE**", critic), { verdict: "APPROVE", pass: true });
+  assert.deepEqual(parseVerdict("VERDICT: APPROVE\n- VERDICT: revise", critic), { verdict: "REVISE", pass: false });
+  assert.deepEqual(parseVerdict("VERDICT: PASS", critic), { verdict: "unknown PASS", pass: false });
+  assert.deepEqual(parseVerdict("looks good, I approve", critic), { verdict: "missing", pass: false });
+  assert.deepEqual(parseVerdict("the verdict: APPROVE", critic), { verdict: "missing", pass: false }, "only a line that starts with VERDICT counts");
+  assert.deepEqual(parseVerdict(undefined, ["PASS", "FAIL"]), { verdict: "missing", pass: false });
 });
 
 test("requestMarkdown lists every requirement with its check, the acceptance checklist and the mode's rule", () => {

@@ -64,6 +64,17 @@ export function validateBrief(brief: ProjectBrief): string[] {
   return errors;
 }
 
+/** A gate's verdict: the word it ended with (or why it has none) and whether it passes. */
+export type Verdict = { verdict: string; pass: boolean };
+/**
+ * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins, and only `pass` passes. `fail`, an
+ * unknown word or no verdict at all (also no answer, as a failed or aborted task leaves) fails: gates fail closed.
+ */
+export function parseVerdict(text: string | undefined, [pass, fail]: readonly [string, string]): Verdict {
+  const word = [...(text ?? "").matchAll(/^[\s>*_`#-]*VERDICT\s*:\s*[*_`]*\s*([A-Za-z]+)/gim)].at(-1)?.[1].toUpperCase();
+  return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
+}
+
 /** One line of a table cell: pipes escaped, line breaks folded. */
 export const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 
