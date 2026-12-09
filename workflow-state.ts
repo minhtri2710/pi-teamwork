@@ -75,14 +75,14 @@ export function cancelWorkflow(workflow: WorkflowState) {
 }
 
 const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "○", running: "●", done: "✓", failed: "✗", aborted: "–", approval: "!" };
-/**
- * The live checklist of running workflows, one task per line, at most `max` lines across them: a list cut short says how
- * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
- */
 /** One line of a task: paths by their last segment, so the line says what the task does; the widget cuts it to the screen. */
 // A path starts at a token boundary (the text's start, whitespace or an opening bracket or quote), so a URL is left whole.
 export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s("'\[{=])(?:~|\.{0,2})?(?:\/?[^\s/:("'\[\{=]+\/)+([^\s/]+)/g, (match, lead: string, name: string, offset: number, text: string) => /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text.slice(offset + lead.length)) ? match : lead + name);
 
+/**
+ * The live checklist of running workflows, one task per line, at most `max` lines across them: a list cut short says how
+ * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
+ */
 export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] })[], approval: (workflowId: string, index: number) => boolean = () => false, max = 7): string[] {
   const lines: string[] = [];
   for (const workflow of workflows.filter((item) => item.status === "running" || item.status === "cancelling")) {
