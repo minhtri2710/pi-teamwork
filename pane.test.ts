@@ -11,7 +11,7 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
   initTheme();
   let workflows: PaneWorkflow[] = [
     { id: "w1", title: "w1 parallel 0/1 · worker", mark: "●", cwd: "/work/repo", active: true, parked: [{ taskId: 7, command: "git push" }, { taskId: 9, command: "git rebase main" }] },
-    { id: "w2", title: "w2 single 1/1 · scout", mark: "✓", cwd: "/work/other", active: false, parked: [] },
+    { id: "w2", title: "w2 single 1/1 · explorer", mark: "✓", cwd: "/work/other", active: false, parked: [] },
   ];
   const decided: unknown[] = [], cancelled: string[] = [], notices: string[] = [], details: string[] = [];
   let changed: (() => void) | undefined, unsubscribed = false;
@@ -85,12 +85,12 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
 test("the pane paints a workflow's detail by kind, and its rule names the directory", async () => {
   initTheme();
   const source = {
-    load: async () => [{ id: "w1", title: "w1 parallel 1/2 · scout ×2 · 1m05s", mark: "●", cwd: "/work/repo", active: true, parked: [] }],
+    load: async () => [{ id: "w1", title: "w1 parallel 1/2 · explorer ×2 · 1m05s", mark: "●", cwd: "/work/repo", active: true, parked: [] }],
     subscribe: () => () => {},
     detail: async () => [
       { kind: "header" as const, text: "Workflow w1 · parallel · running" },
       { kind: "error" as const, text: "boom" },
-      { kind: "running" as const, text: "● scout #1  running  1m05s", dim: "job abc" },
+      { kind: "running" as const, text: "● explorer #1  running  1m05s", dim: "job abc" },
       { kind: "detail" as const, text: "   last call: bash git status" },
       { kind: "warning" as const, text: "   [gate warning: x]" },
     ],
@@ -106,11 +106,11 @@ test("the pane paints a workflow's detail by kind, and its rule names the direct
         const screen = pane.render(100).join("\n");
         assert.match(screen, /<accent>Workflow w1 · parallel · running<\/accent>/);
         assert.match(screen, /<error>boom<\/error>/);
-        assert.match(screen, /<accent>● scout #1  running  1m05s<\/accent><dim>  job abc<\/dim>/);
+        assert.match(screen, /<accent>● explorer #1  running  1m05s<\/accent><dim>  job abc<\/dim>/);
         assert.match(screen, /<dim>   last call: bash git status<\/dim>/);
         assert.match(screen, /<warning>   \[gate warning: x\]<\/warning>/);
         assert.match(screen, /├─+┤|├.*\/work\/repo/);
-        assert.match(screen, /● w1 parallel 1\/2 · scout ×2 · 1m05s/);
+        assert.match(screen, /● w1 parallel 1\/2 · explorer ×2 · 1m05s/);
       } finally { pane.dispose(); }
     },
   };
@@ -146,7 +146,7 @@ test("a parked command longer than the pane is allowed only after its end has be
 
 test("the pane shows the empty state once every workflow is gone, instead of the last list", async () => {
   initTheme();
-  let workflows: PaneWorkflow[] = [{ id: "w1", title: "w1 single 0/1 · scout", mark: "●", cwd: "/", active: true, parked: [] }];
+  let workflows: PaneWorkflow[] = [{ id: "w1", title: "w1 single 0/1 · explorer", mark: "●", cwd: "/", active: true, parked: [] }];
   let changed: (() => void) | undefined;
   const source = { load: async () => workflows, subscribe: (listener: () => void) => { changed = listener; return () => {}; }, detail: async (id: string) => [{ kind: "detail" as const, text: `${id} detail` }], cancel: async () => {} };
   const ui = {

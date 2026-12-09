@@ -83,7 +83,7 @@ export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s
 
 /** Each task's role, numbered `#k` (its order among that role) only when the role repeats in the workflow. */
 export const taskNames = (tasks: readonly { role: string }[]) => tasks.map((task, index) => tasks.filter((other) => other.role === task.role).length > 1 ? `${task.role} #${tasks.slice(0, index).filter((other) => other.role === task.role).length + 1}` : task.role);
-/** A workflow's roles, each once in the order they first appear, with a `×n` when a role has several tasks: `scout, worker ×2`. */
+/** A workflow's roles, each once in the order they first appear, with a `×n` when a role has several tasks: `explorer, worker ×2`. */
 export const rolesSummary = (tasks: readonly { role: string }[]) => [...new Set(tasks.map((task) => task.role))].map((role) => { const count = tasks.filter((task) => task.role === role).length; return count > 1 ? `${role} ×${count}` : role; }).join(", ");
 /** A duration for a status line: `45s`, `3m12s`, `1h05m`. */
 export function formatElapsed(ms: number): string {

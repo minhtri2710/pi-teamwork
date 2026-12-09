@@ -31,7 +31,7 @@ test("assistant output extracts text from the durable answer entry", () => {
 
 test("a chain step sees every earlier output by role, cut to the budget with the first and latest kept first", () => {
   assert.equal(chainContext([]), "");
-  assert.equal(chainContext([{ role: "scout", output: "found" }, { role: "worker" }, { role: "reviewer", output: "ok" }]), "### 1. scout\nfound\n\n### 3. reviewer\nok");
+  assert.equal(chainContext([{ role: "explorer", output: "found" }, { role: "worker" }, { role: "critic", output: "ok" }]), "### 1. explorer\nfound\n\n### 3. critic\nok");
   const big = (role: string, size: number) => ({ role, output: "x".repeat(size) });
   const cut = chainContext([big("a", 30), big("b", 30), big("c", 30)], 10, 25);
   // 25 characters in all: a and c (first and latest) take 10 and 10, b gets the 5 left.
@@ -130,8 +130,8 @@ test("the checklist paints a header and a line per task, numbers repeated roles,
   const done = { id: "w0", mode: "single", status: "done", tasks: [task("old", "done")] } as any;
   assert.deepEqual(checklist([done], { now }), []);
   // The first header alone names the pane; a task without a start has no time, and an old record has no workflow time.
-  const second = { id: "w2", mode: "chain", status: "cancelling", tasks: [task("scout", "running")] } as any;
-  assert.deepEqual(checklist([second, second], { now }), ["● w2 · chain · 0/1 done · cancelling · /teamwork", "  ● scout  scout work", "● w2 · chain · 0/1 done · cancelling", "  ● scout  scout work"]);
+  const second = { id: "w2", mode: "chain", status: "cancelling", tasks: [task("explorer", "running")] } as any;
+  assert.deepEqual(checklist([second, second], { now }), ["● w2 · chain · 0/1 done · cancelling · /teamwork", "  ● explorer  explorer work", "● w2 · chain · 0/1 done · cancelling", "  ● explorer  explorer work"]);
   const long = { id: "w3", mode: "parallel", status: "running", tasks: Array.from({ length: 9 }, (_, i) => task(`r${i}`, "pending")) } as any;
   const lines = checklist([long], { now, paint });
   assert.equal(lines.length, 7);
@@ -153,11 +153,11 @@ test("a tool call is summarised by its main argument, not as JSON", () => {
 });
 
 test("a workflow's roles are grouped with counts, and a repeated role is numbered", () => {
-  const tasks = ["scout", "worker", "worker", "scout", "worker"].map((role) => ({ role }));
-  assert.equal(rolesSummary(tasks), "scout ×2, worker ×3");
-  assert.equal(rolesSummary(tasks.slice(0, 2)), "scout, worker");
-  assert.deepEqual(taskNames(tasks), ["scout #1", "worker #1", "worker #2", "scout #2", "worker #3"]);
-  assert.deepEqual(taskNames(tasks.slice(0, 2)), ["scout", "worker"]);
+  const tasks = ["explorer", "worker", "worker", "explorer", "worker"].map((role) => ({ role }));
+  assert.equal(rolesSummary(tasks), "explorer ×2, worker ×3");
+  assert.equal(rolesSummary(tasks.slice(0, 2)), "explorer, worker");
+  assert.deepEqual(taskNames(tasks), ["explorer #1", "worker #1", "worker #2", "explorer #2", "worker #3"]);
+  assert.deepEqual(taskNames(tasks.slice(0, 2)), ["explorer", "worker"]);
 });
 
 test("a task's model comes from the task, else its role, else the session", () => {
