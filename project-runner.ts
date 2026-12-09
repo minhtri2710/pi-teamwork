@@ -26,7 +26,7 @@ const MAX_MILESTONES = 12, MAX_NUDGES = 2;
 /** Submissions of one milestone the gates judge; the Success Auditor's verdict counts in the last milestone's round. */
 export const MAX_GATE_ROUNDS = 3;
 /** The verdicts each gate role ends with, pass first. */
-const ACCEPTED: Record<string, readonly [string, string]> = { critic: ["APPROVE", "REVISE"], challenger: ["PASS", "FAIL"], auditor: ["PASS", "FAIL"] };
+export const ACCEPTED: Record<string, readonly [string, string]> = { critic: ["APPROVE", "REVISE"], challenger: ["PASS", "FAIL"], auditor: ["PASS", "FAIL"] };
 const PlanSchema = Type.Object({ milestones: Type.Array(Type.Object({ id: Type.String({ pattern: "^M[1-9][0-9]*$", description: "M1, M2, ..." }), title: Type.String({ minLength: 1, maxLength: 200 }), goal: Type.String({ minLength: 1, maxLength: 4000, description: "The outcome that completes the milestone, checkable" }), requirements: Type.Array(Type.String({ pattern: "^R[1-9][0-9]*$" }), { maxItems: 20, description: "The request's requirement ids this milestone covers" }) }), { minItems: 1, maxItems: MAX_MILESTONES, description: "In the order they run" }) });
 const DelegateSchema = Type.Object({ mode: ModeSchema, tasks: Type.Array(WorkTaskSchema, { minItems: 1, maxItems: MAX_TASKS }) });
 const MilestoneSchema = Type.Object({ summary: Type.String({ minLength: 1, maxLength: 4000, description: "What the milestone delivered" }), evidence: Type.String({ minLength: 1, maxLength: 8000, description: "How you verified it: the commands you ran and what they showed" }) });
@@ -62,7 +62,8 @@ export type ProjectRunner = ReturnType<typeof createProjectRunner>;
 
 export const REPORT_PREFIX = "[teamwork report] ";
 export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md") => join(dirname(project.requestPath), file);
-const isActive = (workflow: Readonly<StoredWorkflow>) => workflow.status === "running" || workflow.status === "cancelling" || workflow.tasks.some((task) => task.status === "running");
+/** A workflow that runs, is cancelling, or still has a task that runs. */
+export const isActive = (workflow: Readonly<{ status: string; tasks: readonly { status: string }[] }>) => workflow.status === "running" || workflow.status === "cancelling" || workflow.tasks.some((task) => task.status === "running");
 const stamp = (time: number) => new Date(time).toISOString();
 /** The round a milestone's next submission is judged in: a failed round, of the gates or the Success Auditor, starts the next. */
 const nextRound = (milestone: Readonly<Milestone>) => (milestone.gates?.at(-1)?.round ?? 0) + 1;
@@ -81,13 +82,15 @@ export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: s
   return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), verdicts: verdicts.map(({ role, verdict }) => ({ role, verdict })), ...(items ? { items } : {}), pass, at: Date.now() };
 }
 
-/** Where a project stands: `M2/4 · running` once it has a plan, else its status. */
-export function projectProgress(project: Readonly<Project>) {
+/** The current milestone's place in the plan, `M2/4`, or undefined before the plan. */
+export function milestonePosition(project: Readonly<Project>) {
   const milestones = project.milestones ?? [];
-  if (!milestones.length) return project.status;
+  if (!milestones.length) return undefined;
   const index = milestones.findIndex((milestone) => milestone.id === project.current);
-  return `M${index >= 0 ? index + 1 : milestones.filter((milestone) => milestone.status === "done").length}/${milestones.length} · ${project.status}`;
+  return `M${index >= 0 ? index + 1 : milestones.filter((milestone) => milestone.status === "done").length}/${milestones.length}`;
 }
+/** Where a project stands: `M2/4 · running` once it has a plan, else its status. */
+export const projectProgress = (project: Readonly<Project>) => { const position = milestonePosition(project); return position ? `${position} · ${project.status}` : project.status; };
 
 /** Every problem with a plan for `brief`, empty when it is valid: unique ids, known requirement ids, and every requirement covered. */
 export function validatePlan(brief: Readonly<ProjectBrief>, milestones: readonly Pick<Milestone, "id" | "requirements">[]): string[] {

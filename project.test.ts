@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { integrityMode, MODE_RULES, parseItems, parseVerdict, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
+import type { Project } from "./project-runner.ts";
+import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
   name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me",
@@ -46,4 +48,43 @@ test("requestMarkdown lists every requirement with its check, the acceptance che
   assert.match(markdown, /^- \[ \] node sum\.js 1 2 prints 3$/m);
   assert.ok(markdown.includes(`## Integrity mode: demo\n\n${MODE_RULES.demo}`));
   assert.match(markdown, /^- read-tests: /m);
+});
+
+test("projectLines shows a running project by milestone: its latest gate round, the running gates and the current workflow", () => {
+  const now = 1_000_000, done = { status: "done", tasks: [] }, gates = (round: number, pass: boolean, verdicts: string[]) => ({ round, workflow: `g${round}`, pass, at: 0, verdicts: verdicts.map((item) => ({ role: item.split(" ")[0], verdict: item.split(" ")[1] })) });
+  const project: Project = {
+    name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: now - 252_000, current: "M2",
+    milestones: [
+      { id: "M1", title: "Sum", goal: "g", requirements: ["R1"], status: "done", gates: [gates(1, true, ["critic APPROVE", "challenger PASS", "auditor PASS"])] },
+      { id: "M2", title: "Errors", goal: "g", requirements: ["R2"], status: "running", gates: [gates(1, false, ["critic REVISE", "challenger PASS", "auditor FAIL"])] },
+      { id: "M3", title: "Docs", goal: "g", requirements: [], status: "pending" },
+    ],
+  };
+  const workflows = [{ id: "w1", project: "sum-cli", ...done }, { id: "g2", project: "sum-cli", gate: { milestone: "M2", round: 2 }, status: "running", tasks: [{ status: "running" }] }, { id: "x", project: "other", status: "running", tasks: [] }];
+  assert.deepEqual(projectLines(project, workflows, now).map((line) => [line.kind, line.text]), [
+    ["header", "◆ sum-cli · M2/3 · running · demo · 4m12s"],
+    ["done", "✓ M1 Sum · round 1/3 · gates PASS"],
+    ["running", "● M2 Errors · round 2/3 · gates running"],
+    ["running", "   ● workflow g2 · gates of M2 round 2"],
+    ["pending", "○ M3 Docs"],
+    ["detail", "  /r/.teamwork/sum-cli/request.md"], ["detail", "  /r/.teamwork/sum-cli/plan.md"], ["detail", "  /r/.teamwork/sum-cli/progress.md"],
+  ]);
+  assert.equal(projectHead(project, workflows), "◆ sum-cli M2/3 · Errors · gates round 2");
+  // Between rounds the latest round names the gates that failed; a delegate workflow is named as one.
+  const between = projectLines(project, [{ id: "w2", project: "sum-cli", status: "running", tasks: [] }], now).map((line) => line.text);
+  assert.deepEqual(between.slice(2, 4), ["● M2 Errors · round 1/3 · critic REVISE, auditor FAIL", "   ● workflow w2 · delegate"]);
+  assert.equal(projectHead(project, [{ id: "w2", project: "sum-cli", status: "running", tasks: [] }]), "◆ sum-cli M2/3 · Errors · delegate");
+});
+
+test("projectLines shows a failed project's error and its open milestone failed, and a project without a plan says so", () => {
+  const base: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "failed", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, error: "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL", current: "M1",
+    milestones: [{ id: "M1", title: "All\u001b[31m", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 3, workflow: "s3", success: true, pass: false, at: 0, verdicts: [{ role: "auditor", verdict: "FAIL" }], items: [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }] }] }] };
+  assert.deepEqual(projectLines(base, [], 999_999).slice(0, 3).map((line) => [line.kind, line.text]), [
+    ["header", "◆ sum-cli · M1/1 · failed · demo · 1m05s"],
+    ["error", "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL"],
+    ["failed", "✗ M1 All [31m · round 3/3 · Success Auditor FAIL, R2 FAIL"],
+  ]);
+  const fresh = { ...base, status: "running" as const, startedAt: undefined, endedAt: undefined, error: undefined, milestones: undefined, current: undefined };
+  assert.deepEqual(projectLines(fresh, [], 0).map((line) => line.text).slice(0, 2), ["◆ sum-cli · running · demo", "○ no plan yet"]);
+  assert.equal(projectHead(fresh, []), "◆ sum-cli · planning");
 });
