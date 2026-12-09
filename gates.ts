@@ -52,15 +52,27 @@ const runOf = async (api: Pick<HookApi, "snapshot" | "conversationId">, context:
 // A run without a recorded first entry still counts against the one before it, so the limits always bound a loop.
 const countIn = (state: { run?: number } | undefined, count: number | undefined, run: number | undefined) => state && state.run === run ? count ?? 0 : 0;
 
+/** git's options before the subcommand, so `git -C repo checkout` is still a checkout. */
+const GIT_WRITE = /\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env|exec-path)(?:=|\s+)\S+|--?[\w-]+(?:=\S+)?))*\s+(?:apply|checkout|restore|reset|commit|merge|rebase|stash|cherry-pick|am|add|rm|mv|clean|pull|switch)\b/;
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+/** True when a command of the pipeline is a shell or a script run by path (`./x.sh`, `scripts/gen.sh`): what it does is unknown, so it may write. */
+function runsScript(text: string): boolean {
+  return text.split(/[|;&(){}\n]+/).some((part) => {
+    const first = part.trim().split(/\s+/).find((word) => !/^\w+=/.test(word));
+    return first !== undefined && (SHELLS.has(first.split("/").pop()!) || /^\.{1,2}\//.test(first) || /\.(?:sh|bash|zsh)$/.test(first));
+  });
+}
+
 /**
  * True when a shell command may write files: a redirect to a file, a command that writes, or a script, whose effect is
  * unknown. Read-only commands and test runs are not. Local to teamwork: it decides only whether the tests run.
  */
 export function bashMayWrite(command: string): boolean {
   const text = command.replace(/\d*>&\d+/g, " ").replace(/\d*>\s*\/dev\/null/g, " ");
-  if (/>/.test(text)) return true;
-  return /\b(sed\s+-[a-z]*i|perl\s+-[a-z]*i|tee|mv|cp|rm|rmdir|mkdir|touch|patch|truncate|dd|install|ln|chmod|chown)\b/.test(text)
-    || /\bgit\s+(apply|checkout|restore|reset|commit|merge|rebase|stash|cherry-pick|am|add|rm|mv|clean|pull|switch)\b/.test(text)
+  if (/>/.test(text) || runsScript(text)) return true;
+  return /\b(sed\b[^|;&]*\s(?:-[a-zA-Z]*i|--in-place)\b|perl\s+-[a-z]*i|tee|mv|cp|rm|rmdir|mkdir|touch|patch|truncate|dd|install|ln|chmod|chown)\b/.test(text)
+    || GIT_WRITE.test(text)
+    || /\bcargo\s+fix\b|\bgo\s+generate\b/.test(text)
     || /\b(npm|pnpm|yarn|bun)\s+(install|i|add|remove|rm|uninstall|update|up)\b/.test(text)
     // Scripts and runners can do anything, so they count, except a script named test or a make target that only checks.
     || /\b(npm|pnpm|yarn|bun)\s+(run|exec)\s+(?!test\b|test:)/.test(text)
@@ -83,14 +95,14 @@ function commandOf(args: unknown): string | undefined {
 }
 
 /**
- * What the running run, from its first entry, changed: `edited` when a `write` or `edit` succeeded or a successful
- * `bash` call may have written files (a cut script argument counts as writing), `testFiles` the test files it wrote.
+ * What the running run, from its first entry, changed: `edited` when a `write` or `edit` succeeded or a
+ * `bash` call, failed or not, may have written files (a cut script argument counts as writing), `testFiles` the test files it wrote.
  */
 export async function inspectRun(api: HookApi, context: Context): Promise<{ edited: boolean; testFiles: string[] }> {
   const first = await runOf(api, context);
   // A run records its first entry at its first tool-calling answer; without one it called no tool.
   if (first === undefined) return { edited: false, testFiles: [] };
-  const calls = new Map<string, { name: string; args: unknown }>(), ok = new Set<string>();
+  const calls = new Map<string, { name: string; args: unknown }>(), ok = new Set<string>(), answered = new Set<string>();
   let edited = false;
   const files = new Set<string>();
   const nested = (name: string, args: unknown) => {
@@ -106,15 +118,16 @@ export async function inspectRun(api: HookApi, context: Context): Promise<{ edit
         if (message.toolName === "codemode") {
           // A script's nested calls leave no entries of their own, only rows in its result's details.
           const rows = (message.details as { calls?: { name?: unknown; args?: unknown; status?: unknown }[] } | undefined)?.calls;
-          for (const row of rows ?? []) if (row.status === "ok") nested(String(row.name), row.args);
-        } else if (!message.isError && typeof message.toolCallId === "string") ok.add(message.toolCallId);
+          for (const row of rows ?? []) if (row.status === "ok" || (row.name === "bash" && row.status === "error")) nested(String(row.name), row.args);
+        } else if (typeof message.toolCallId === "string") { answered.add(message.toolCallId); if (!message.isError) ok.add(message.toolCallId); }
       } else if (message?.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) if (part.type === "toolCall" && typeof part.id === "string") calls.set(part.id, { name: part.name, args: part.arguments });
       }
     }
     cursor = page.next;
   } while (cursor);
-  for (const id of ok) { const call = calls.get(id); if (call) nested(call.name, call.args); }
+  // A failed edit or write changed nothing, but a failed command may have written before it failed.
+  for (const id of answered) { const call = calls.get(id); if (call && (ok.has(id) || call.name === "bash")) nested(call.name, call.args); }
   return { edited, testFiles: [...files].sort() };
 }
 

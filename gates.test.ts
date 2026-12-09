@@ -14,7 +14,7 @@ import { gateNotes } from "./workflow-utils.ts";
 const Fake = defineExtension({
   name: "fake-tools",
   tools: [
-    defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "ok" }] }) }),
+    defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async (args) => (String(args.command).includes("fail") ? { output: [{ type: "text", text: "boom" }], isError: true } : { output: [{ type: "text", text: "ok" }] }) }),
     defineTool({ name: "edit", description: "edit", parameters: Type.Object({ path: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "edited" }] }) }),
   ],
 });
@@ -49,6 +49,9 @@ test("bashMayWrite and isTestFile tell file-writing commands and test files from
   // Builds, formatters and fixers that rewrite files count as writes; their check-only forms and a plain test script do not.
   for (const command of ["make", "make build", "npm run build", "pnpm exec tsc", "yarn run lint:fix", "bun run gen", "eslint --fix src", "npx prettier --write .", "biome format --write src", "gofmt -w main.go", "cargo fmt", "ruff check --fix", "black src"]) assert.equal(bashMayWrite(command), true, command);
   for (const command of ["make test", "make check", "npm run test", "npm run test:unit", "cargo fmt --check", "black --check src", "eslint src", "prettier --check ."]) assert.equal(bashMayWrite(command), false, command);
+  // Scripts, shells, git with options before the subcommand, long-form sed -i and generators may write, whatever else is on the line.
+  for (const command of ["./scripts/codegen.sh", "bash gen.sh", 'sh -c "echo hi"', "zsh x.sh", "scripts/gen.sh", "FOO=1 ./x.sh", "cd a && ./run.sh", "cat x | sh", "git -C repo checkout -- src", "git -c core.x=y commit -m a", "git --git-dir=.git add .", "sed --in-place s/a/b/ f.ts", "sed -i.bak s/a/b/ f", "cargo fix --allow-dirty", "go generate ./..."]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["rg foo src", "git -C x log", "git -C repo status", "git log --oneline", "git diff HEAD", "sed -n 1,5p f", "go test ./...", "cargo test", "grep -r bash .", "cat build.sh"]) assert.equal(bashMayWrite(command), false, command);
   assert.equal(isTestFile("src/a.test.ts"), true);
   assert.equal(isTestFile("pkg/tests/a.py"), true);
   assert.equal(isTestFile("src/a.ts"), false);
@@ -83,6 +86,18 @@ test("a run that only read files runs no tests, and a passing run leaves no note
   assert.equal((await run(passing)).status, "done");
   assert.equal(await notesOf(harness, passing.id), undefined);
   assert.doesNotMatch(await transcript(harness, passing.id), /failed after your changes/);
+  await harness.close(C);
+});
+
+test("a bash script that exited non-zero may still have written, so the tests run; a failed read-only command does not", async () => {
+  const { harness, worker, faux } = await setup([call("bash", { command: "./gen.sh fail" }), fauxAssistantMessage("script failed")]);
+  const gated = await worker({ testCommand: "exit 3" });
+  await run(gated);
+  assert.match(await transcript(harness, gated.id), /failed after your changes/);
+  const reading = await worker({ testCommand: "exit 3" });
+  faux.setResponses([call("bash", { command: "ls fail" }), fauxAssistantMessage("looked")]);
+  await run(reading);
+  assert.doesNotMatch(await transcript(harness, reading.id), /failed after your changes/);
   await harness.close(C);
 });
 
