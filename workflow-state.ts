@@ -111,7 +111,7 @@ export function checklist(workflows: readonly ChecklistWorkflow[], options: { no
     const failed = count("failed", "aborted"), queued = count("pending");
     const head = [`${MARK.running} ${workflow.id}`, workflow.mode, `${count("done")}/${workflow.tasks.length} done`, ...(failed ? [`${failed} failed`] : []), ...(workflow.startedAt === undefined ? [] : [formatElapsed(now - workflow.startedAt)]), ...(queued ? [`${queued} queued`] : []), ...(workflow.status === "cancelling" ? ["cancelling"] : [])].join(" · ");
     lines.push(paint("header", head) + (waiting ? paint("approval", ` · ${waiting} awaiting approval`) : "") + (position === 0 ? paint("header", " · /teamwork") : ""));
-    const names = taskNames(workflow.tasks);
+    const labels = taskNames(workflow.tasks), nameWidth = Math.max(0, ...labels.map((label) => label.length)), names = labels.map((label) => label.padEnd(nameWidth));
     const time = (task: ChecklistWorkflow["tasks"][number]) => task.status === "pending" ? "queued" : task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);
     const times = workflow.tasks.map((task, index) => parked[index] === undefined ? time(task) : "awaiting approval");
     const width = Math.max(0, ...times.filter((_, index) => parked[index] === undefined).map((text) => text.length));

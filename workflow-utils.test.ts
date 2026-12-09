@@ -116,9 +116,16 @@ test("the checklist paints a header and a line per task, numbers repeated roles,
     "  ● ocr-reviewer #1  1m05s   ocr-reviewer work",
     "  ✓ ocr-reviewer #2  2m40s   ocr-reviewer work",
     "  ✗ ocr-reviewer #3  12s     403 permission_denied",
-    "  ! worker  awaiting approval  git push --force",
+    "  ! worker           awaiting approval  git push --force",
     "  ○ ocr-reviewer #4  queued  ocr-reviewer work",
   ]);
+  // Mark, name, time and detail start at the same columns whatever the role lengths.
+  const mixed = { id: "w4", mode: "parallel", status: "running", tasks: [task("worker", "running", { startedAt: now - 12_000 }), task("ocr-reviewer", "running", { startedAt: now - 68_000 }), task("ocr-reviewer", "done", { startedAt: now - 70_000, endedAt: now })] } as any;
+  const rows = checklist([mixed], { now }).slice(1);
+  assert.deepEqual(rows, ["  ● worker           12s    worker work", "  ● ocr-reviewer #1  1m08s  ocr-reviewer work", "  ✓ ocr-reviewer #2  1m10s  ocr-reviewer work"]);
+  const columns = (pattern: RegExp) => new Set(rows.map((row) => row.search(pattern)));
+  assert.equal(columns(/\d+[hms]/).size, 1, "times start together");
+  assert.equal(new Set(rows.map((row, index) => row.length - ["worker work", "ocr-reviewer work", "ocr-reviewer work"][index].length)).size, 1, "details start together");
   assert.deepEqual([...new Set(seen)], ["header", "approval", "running", "detail", "done", "failed", "pending"]);
   const done = { id: "w0", mode: "single", status: "done", tasks: [task("old", "done")] } as any;
   assert.deepEqual(checklist([done], { now }), []);
