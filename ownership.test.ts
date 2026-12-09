@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mayWrite, normalizeOwned, overlaps, ownershipConflicts } from "./ownership.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { changedPaths, mayWrite, normalizeOwned, overlaps, ownershipConflicts, realPath } from "./ownership.ts";
 
 test("normalizeOwned keeps repo-relative files and directories, and refuses escapes, outside paths and globs", () => {
   assert.deepEqual(normalizeOwned("/repo", ["a.txt", "./src/", "src/x/../y.ts", "/repo/docs/", "a.txt"]), ["a.txt", "src/", "src/y.ts", "docs/"]);
@@ -26,4 +29,26 @@ test("mayWrite allows only the owned paths and the scratch directory", () => {
   for (const path of ["/repo/a.txt", "/repo/src/x/y.ts", "/repo/.teamwork/scratch/w-1/t.test.ts", "/repo/src/../a.txt"]) assert.equal(mayWrite(path, owned, scratch), true, path);
   for (const path of ["/repo/b.txt", "/repo/a.txt.bak", "/repo/src2/x.ts", "/repo/.teamwork/scratch/w-2/x", "/repo/src/../b.txt"]) assert.equal(mayWrite(path, owned, scratch), false, path);
   assert.equal(mayWrite("/repo/a.txt", [], scratch), false, "no owned paths: only scratch");
+});
+
+test("mayWrite compares real paths: a symlink in an owned directory that points outside it is outside, and a symlinked root still matches", () => {
+  const root = mkdtempSync(join(tmpdir(), "teamwork-symlink-"));
+  try {
+    const repo = join(root, "repo"), outside = join(root, "outside");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(outside);
+    symlinkSync(outside, join(repo, "src", "out"));
+    symlinkSync(join(outside, "gone.txt"), join(repo, "src", "dangling.txt"));
+    symlinkSync(repo, join(root, "alias"));
+    const owned = [join(repo, "src/")], scratch = join(repo, ".teamwork", "scratch", "w-1");
+    for (const path of [join(repo, "src", "out", "x.ts"), join(repo, "src", "out", "new", "deep.ts"), join(repo, "src", "dangling.txt")]) assert.equal(mayWrite(path, owned, scratch), false, path);
+    for (const path of [join(repo, "src", "a.ts"), join(repo, "src", "new", "b.ts"), join(root, "alias", "src", "a.ts"), join(scratch, "t.ts")]) assert.equal(mayWrite(path, owned, scratch), true, path);
+    assert.equal(mayWrite(join(repo, "src", "a.ts"), [join(root, "alias", "src/")], scratch), true, "an owned path given through a link resolves too");
+    assert.equal(realPath(join(repo, "src", "out", "new", "deep.ts")), join(realpathSync(outside), "new", "deep.ts"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("changedPaths lists every path whose content differs between two dirty sets", () => {
+  assert.deepEqual(changedPaths({ "/r/a": "1", "/r/b": "2", "/r/c": "3" }, { "/r/a": "1", "/r/b": "9", "/r/d": "4" }), ["/r/b", "/r/c", "/r/d"]);
+  assert.deepEqual(changedPaths({ "/r/a": "1" }, { "/r/a": "1" }), []);
 });

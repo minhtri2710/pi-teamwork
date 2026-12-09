@@ -1041,6 +1041,86 @@ test("a challenger writes only to its scratch directory", async () => {
 });
 
 
+test("a bash command that changes a file outside the worker's owns is flagged in its result and its report; one inside them is not", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { readFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  const bash = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
+  const results: string[] = [];
+  const seen = (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); };
+  faux.setResponses([
+    bash("echo X >> b.txt && mkdir -p new && echo n > new/c.txt"),
+    (context: any) => { seen(context); return bash("echo A >> a.txt"); },
+    (context: any) => { seen(context); return fauxAssistantMessage("done"); },
+  ] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", owns: ["a.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.match(results[0], /Teamwork ownership: this command changed b\.txt, new\/c\.txt outside the paths you own\. Revert them or report why\./);
+  assert.doesNotMatch(results[1], /Teamwork ownership/, "a command that changed only an owned file is not flagged");
+  assert.match(result.content[0].text, /\[gate warning: OWNERSHIP: wrote b\.txt, new\/c\.txt outside owns\]/);
+  assert.equal(readFileSync(agentJoin(repo, "b.txt"), "utf8"), "b\nX\n", "the write is not undone");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a code-mode script whose bash changes a file outside the owns is flagged once, on the script's result", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession({ defaultTools: ["codemode"] });
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const repo = await ownedRepo();
+  const results: string[] = [];
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("codemode", { code: "await tools.bash({ command: 'echo X >> b.txt' }); return 'ok';" })], { stopReason: "toolUse" }),
+    (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); return fauxAssistantMessage("done"); },
+  ] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", owns: ["a.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.equal(results[0].match(/Teamwork ownership: this command changed b\.txt outside/g)?.length, 1);
+  assert.match(result.content[0].text, /\[gate warning: OWNERSHIP: wrote b\.txt outside owns\]/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a bash command that writes only owned files leaves no ownership warning in the report", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { readFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  let scratch = "";
+  // The scratch directory is git-ignored through .teamwork/ in info/exclude, so only a.txt shows as changed.
+  faux.setResponses([
+    async () => { scratch = (await workflows()).workflows.at(-1)!.tasks[0].scratch!; return fauxAssistantMessage([fauxToolCall("bash", { command: `echo A >> a.txt && echo s > ${scratch}/notes.txt` })], { stopReason: "toolUse" }); },
+    fauxAssistantMessage("done"),
+  ] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", owns: ["a.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.equal(readFileSync(agentJoin(repo, "a.txt"), "utf8"), "a\nA\n");
+  assert.equal(readFileSync(agentJoin(scratch, "notes.txt"), "utf8"), "s\n");
+  assert.doesNotMatch(result.content[0].text, /OWNERSHIP|gate warning/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a path a parallel peer owns is not blamed on the task whose command saw it change", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const repo = await ownedRepo();
+  const results: string[] = [];
+  // Told apart by their task: the one owning a.txt runs a command that also changes its peer's b.txt.
+  const respond = (context: any) => {
+    const last = context.messages.at(-1);
+    if (context.messages.some((message: any) => message.role === "user" && JSON.stringify(message.content).includes("own-a"))) {
+      if (last.role === "user") return fauxAssistantMessage([fauxToolCall("bash", { command: "echo A >> a.txt && echo B >> b.txt" })], { stopReason: "toolUse" });
+      results.push(JSON.stringify(last));
+    }
+    return fauxAssistantMessage("done");
+  };
+  faux.setResponses([respond, respond, respond]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "parallel", tasks: [{ role: "worker", task: "own-a", owns: ["a.txt"] }, { role: "worker", task: "own-b", owns: ["b.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.equal(results.length, 1, "the a.txt owner ran its command");
+  assert.doesNotMatch(results[0], /Teamwork ownership/);
+  assert.doesNotMatch(result.content[0].text, /OWNERSHIP/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
 /** A session in a fresh git repository on the faux model, with teamwork's tools and commands, the notes it shows and the messages it sends; `respond` answers every model request. */
 async function runnerSession(respond: (context: any) => any) {
   const { execFileSync } = await import("node:child_process");

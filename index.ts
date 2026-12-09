@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
-import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineDoc, defineSignal, type CompactionSettings, type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type Page, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -27,7 +27,7 @@ import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, fo
 import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
-import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit } from "./ownership.ts";
+import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { integrityMode, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
 import { artifactPath, createProjectRunner, MAX_TASKS, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
@@ -87,6 +87,17 @@ function withRules(instructions: string, cwd: string) {
   const rules = projectRulesBlock(cwd);
   return `${instructions}\n${JUDGMENT}${rules ? `\n\n${rules}` : ""}`;
 }
+/** Every entry of a conversation from `first` to `last`, in order. */
+async function runEntries(conversation: { entries: Conversation["entries"] }, first: number, last: number) {
+  const entries: EntryRecord[] = [];
+  let cursor;
+  do {
+    const page: Page<EntryRecord, Cursor> = await conversation.entries({ minEntryId: first as EntryId, maxEntryId: last as EntryId, order: "ascending" }, 500, cursor, BACKGROUND_CONTEXT);
+    entries.push(...page.items);
+    cursor = page.next;
+  } while (cursor);
+  return entries;
+}
 async function settleJob(runtime: DurableRuntime, job: Job) {
   const { harness } = runtime;
   if (runtime.settling.has(job.id)) return;
@@ -107,8 +118,9 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     const status = settled.status === "done" && settled.answer ? "done" : settled.reason === "aborted" ? "aborted" : "failed";
     const entry = status === "done" ? (await conversation.entries({ minEntryId: settled.answer!, maxEntryId: settled.answer! }, 1, undefined, BACKGROUND_CONTEXT)).items[0] : undefined;
-    // An answer that stood without passing review or tests has a gate note after it: the task carries it to its report.
-    const gateNote = status === "done" ? gateNotes((await conversation.entries({ minEntryId: (settled.answer! + 1) as EntryId, order: "ascending" }, 20, undefined, BACKGROUND_CONTEXT)).items) : undefined;
+    // An answer that stood without passing review or tests has a gate note after it, and a run whose commands wrote outside
+    // its owns has ownership warnings in its tool results: the task carries both to its report.
+    const gateNote = status === "done" ? [ownershipNote(await runEntries(conversation, settled.entry ?? settled.answer!, settled.answer!)), gateNotes((await conversation.entries({ minEntryId: (settled.answer! + 1) as EntryId, order: "ascending" }, 20, undefined, BACKGROUND_CONTEXT)).items)].filter(Boolean).join("; ") || undefined : undefined;
     const detail = settled.status === "unanswered" && settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
     const error = status === "failed" ? `${settled.status === "unanswered" ? settled.reason : "Worker ended without an answer"}${detail}` : undefined;
     let failedWorkflow = false;
@@ -207,7 +219,7 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
     const cwd = task.cwd ?? workflow.cwd;
     if (task.scratch) { await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
-    await record(tx, conversationId, async () => { await gates?.(tx, conversationId); if (task.scratch) await ownershipInit({ cwd, scratch: task.scratch, ...(task.owns ? { owns: task.owns } : {}) })(tx, conversationId); });
+    await record(tx, conversationId, async () => { await gates?.(tx, conversationId); if (task.scratch) await ownershipInit({ cwd, scratch: task.scratch, ...(task.owns ? { owns: task.owns } : {}), peers: workflow.tasks.flatMap((peer, index) => index === taskIndex ? [] : (peer.owns ?? []).map((owned) => resolve(peer.cwd ?? workflow.cwd, owned))) })(tx, conversationId); });
   } }, BACKGROUND_CONTEXT);
   }
   void settleJob(runtime, job).catch(() => {});
@@ -716,7 +728,7 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   for (const [index, task] of tasks.entries()) {
     task.scratch = join(task.cwd ?? env.cwd, ".teamwork", "scratch", `${id}-${index + 1}`);
     // A challenger without owned paths owns none: it writes only to its scratch directory. Any other task without owns is unrestricted.
-    const limit = !task.owns ? "" : task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory; any other edit or write is blocked. ` : "You may edit and write only in your scratch directory; any other edit or write is blocked. ";
+    const limit = !task.owns ? "" : `${task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory` : "You may edit and write only in your scratch directory"}; any other edit or write is blocked, and a command that changes another file is flagged in your report. `;
     task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
   }
   if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
