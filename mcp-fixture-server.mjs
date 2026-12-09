@@ -1,4 +1,4 @@
-// A minimal stdio MCP server for mcp-tools.test.ts: one tool, `echo`, answering line-delimited JSON-RPC.
+// A minimal stdio MCP server for durable-runtime.test.ts: one tool, `echo`, answering line-delimited JSON-RPC.
 import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
