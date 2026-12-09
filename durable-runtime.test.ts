@@ -180,13 +180,15 @@ test("a close started while the runtime opens wins: the opener is refused, never
   assert.equal(await hasDurableRuntime(ctx, "pi-teamwork-race"), false);
 });
 
-test("the status bar follows a fresh session, and reopening its runtime publishes no new registry", async () => {
+test("the checklist follows a fresh session with no status bar entry, and reopening its runtime publishes no new registry", async () => {
   const { Workflows, default: teamwork } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, status: (string | undefined)[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
-  // The checklist is a component factory, so it cuts its lines to the screen width.
-  const widgets: (((...args: unknown[]) => { render(width: number): string[] }) | undefined)[] = [];
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, widget?: any) => widgets.push(widget) } };
+  // The checklist is a component factory with a key of its own, so it paints by theme and cuts its lines to the screen width.
+  type Widget = { render(width: number): string[]; dispose(): void };
+  const widgets: (((tui: unknown, theme: unknown) => Widget) | undefined)[] = [];
+  const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => `**${text}**` };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
   await commands.teamwork.handler("status", ctx);
   assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false, "/teamwork status does not open an empty database");
   await tools.teamwork_define_role.execute("id", { name: "r-status", instructions: "i" }, undefined, undefined, ctx);
@@ -198,14 +200,18 @@ test("the status bar follows a fresh session, and reopening its runtime publishe
   unsubscribe();
   const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "scout", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
-  for (let i = 0; i < 100 && !status.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(status.at(-1), "teamwork 1 running · /teamwork");
-  assert.deepEqual(widgets.at(-1)?.().render(80), ["w1 · single · 0/1 done", "  ● scout: t"]);
+  for (let i = 0; i < 100 && !widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(widgets.length, 1, "one widget is installed, then synced in place");
+  const widget = widgets.at(-1)!({ requestRender: () => {} }, theme);
+  assert.deepEqual(widget.render(80), ["**<accent>● w1 · single · 0/1 done</accent>****<accent> · /teamwork</accent>**", "<accent>  ● scout</accent><dim>  t</dim>"]);
   const { visibleWidth } = await import("@earendil-works/pi-tui");
-  assert.ok(widgets.at(-1)!().render(12).every((line) => visibleWidth(line) <= 12), "a line never wraps");
+  assert.ok(widget.render(12).every((line) => visibleWidth(line) <= 12), "a line never wraps");
+  widget.dispose();
+  assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
   await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows[0].status = "done"; state.workflows[0].tasks[0].status = "done"; state.jobs[0].status = "done"; }, BACKGROUND_CONTEXT);
   for (let i = 0; i < 100 && widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(widgets.at(-1), undefined, "the checklist hides once no workflow runs");
+  assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
@@ -326,25 +332,27 @@ test("a job's prompt is admitted once: by the start that stored it, or by the ne
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
-test("a later successful open clears the failed session start's status", async () => {
+test("a failed session start shows in the checklist, and a later successful open clears it", async () => {
   const { default: teamwork } = await import("./index.ts");
   const on: Record<string, Function> = {}, commands: Record<string, any> = {};
   teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
-  const status: (string | undefined)[] = [], widgets: unknown[] = [];
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (_key: string, lines?: unknown) => widgets.push(lines) } };
+  const status: (string | undefined)[] = [], shown: any[] = [], cleared: unknown[] = [];
+  const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   // The start fails after its status watcher rendered, so the message is the last word.
   const snapshot = runtime.harness.snapshot.bind(runtime.harness) as any;
   (runtime.harness as any).snapshot = async (...args: unknown[]) => {
     (runtime.harness as any).snapshot = snapshot;
-    while (widgets.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     throw new Error("start failed");
   };
   on.session_start({}, ctx);
-  for (let i = 0; i < 200 && status.at(-1) !== "start failed"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(status.at(-1), "start failed");
+  for (let i = 0; i < 200 && !shown.length; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(shown.at(-1)({ requestRender: () => {} }, theme).render(80), ["<error>pi-teamwork: start failed</error>"]);
   await commands.teamwork.handler("status", ctx);
-  assert.equal(status.at(-1), undefined);
+  assert.ok(cleared.length > 0, "a later open removes the failure");
+  assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
@@ -549,6 +557,21 @@ test("an async workflow returns at once and its result is sent once, when Pi is 
   assert.match(sent[0].message.content, new RegExp(`${id}[\\s\\S]*background answer`));
   assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: true });
   assert.equal((await workflows()).workflows.find((item) => item.id === id)!.notified, true);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a workflow records when it started, and a settled job when it ended", async () => {
+  const before = Date.now();
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  faux.setResponses([fauxAssistantMessage("answer")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+  const state = await workflows();
+  const workflow = state.workflows.find((item) => item.id === result.details.workflowId)!, job = state.jobs.find((item) => item.workflowId === workflow.id)!;
+  assert.equal(job.status, "done");
+  assert.ok(workflow.startedAt! >= before && job.startedAt! >= workflow.startedAt!, "workflow, then job, started");
+  assert.ok(job.endedAt! >= job.startedAt!, "a settled job ends after it started");
+  assert.equal(workflow.tasks[0].startedAt, job.startedAt);
+  assert.ok(workflow.tasks[0].endedAt! >= workflow.tasks[0].startedAt!);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 

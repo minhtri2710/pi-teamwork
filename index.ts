@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@eare
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, truncateToWidth } from "@earendil-works/pi-tui";
 import { defineDoc, defineSignal, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -21,17 +21,17 @@ import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-dur
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { assistantText, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
-import { activeTaskSlots, cancelWorkflow, checklist, finishCancelling, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, cancelWorkflow, checklist, finishCancelling, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 
 const MAX_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
-type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; output?: string; error?: string; gateNote?: string };
-type Task = { role: string; task: string; instructions: string; tools: string[]; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; jobId?: string; output?: string; error?: string; gateNote?: string };
+type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
+type Task = { role: string; task: string; instructions: string; tools: string[]; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string };
 export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
-type Workflow = { messages?: PeerMessage[]; id: string; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; error?: string };
+type Workflow = { messages?: PeerMessage[]; id: string; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
 type Role = { instructions: string; tools: string[]; model?: string; thinking?: ModelThinkingLevel };
 export type WorkflowsState = { jobs: Job[]; workflows: Workflow[]; roles?: Record<string, Role> } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "teamwork.workflows", version: 1, scope: "session", initial: () => ({ jobs: [], workflows: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
@@ -102,6 +102,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
       const workflowTask = outcome?.tasks[current.taskIndex];
       const finalStatus = outcome?.status === "cancelled" || outcome?.status === "cancelling" || (outcome?.status === "failed" && status !== "failed") ? "aborted" : status;
       current.status = finalStatus;
+      current.endedAt = Date.now();
       if (finalStatus === "done") current.output = assistantText(entry);
       else delete current.output;
       if (finalStatus === "failed") current.error = error;
@@ -112,6 +113,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         // A failed workflow's task takes the job's own outcome, failed or aborted, in settleWorkflowTask.
         if (outcome.status === "cancelling") {
           workflowTask.status = "aborted";
+          workflowTask.endedAt = current.endedAt;
           delete workflowTask.output;
           delete workflowTask.error;
           finishCancelling(outcome, state.jobs.some((item) => item.workflowId === outcome.id && item.id !== current.id && item.status === "running"));
@@ -136,6 +138,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         // The job leaves its slot even when its workflow record is gone. A cancelled workflow's job is aborted, as its task.
         if (stopped || workflow?.status === "cancelling" || workflow?.status === "cancelled") { current.status = "aborted"; delete current.error; }
         else { current.status = "failed"; current.error = message; }
+        current.endedAt = Date.now();
         if (workflow) failedWorkflow = settleWorkflowTask(workflow, job.taskIndex, stopped ? "aborted" : "failed", undefined, stopped ? undefined : message);
       }, BACKGROUND_CONTEXT);
       if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
@@ -169,8 +172,9 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
     const current = state.workflows.find((item: Workflow) => item.id === workflowId)?.tasks[taskIndex];
     if (state.workflows.find((item: Workflow) => item.id === workflowId)?.status !== "running" || current?.status !== "pending") throw new Error("Workflow task is no longer pending");
     await before?.();
-    job = { id, workflowId, taskIndex, prompt, conversationId, status: "running" };
+    job = { id, workflowId, taskIndex, prompt, conversationId, status: "running", startedAt: Date.now() };
     current.status = "running";
+    current.startedAt = job.startedAt;
     current.jobId = id;
     state.jobs.push({ ...job });
   };
@@ -258,14 +262,20 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
 const ended = processState("pi-teamwork.ended", () => new Set<string>());
 type SessionUiState = StatusHolder & {
   runtime?: DrivableRuntime;
-  startError: boolean;
+  /** Why the session start failed, until a later open succeeds. */
+  startError?: string;
+  /** The workflows document as last rendered, and the checklist widget that shows it. */
+  state?: Readonly<WorkflowsState>;
+  widget?: { sync(): void };
+  /** Whether the checklist is installed: pi builds its component after setWidget returns, so `widget` lags. */
+  widgetShown?: boolean;
   busy: boolean;
   delivering: Promise<void>;
 };
 const sessionStates = processState("pi-teamwork.sessions", () => new Map<string, SessionUiState>());
 const stateForSession = (sessionId: string): SessionUiState => {
   let state = sessionStates.get(sessionId);
-  if (!state) { state = { startError: false, busy: false, delivering: Promise.resolve() }; sessionStates.set(sessionId, state); }
+  if (!state) { state = { busy: false, delivering: Promise.resolve() }; sessionStates.set(sessionId, state); }
   return state;
 };
 async function openRuntime(ctx: ExtensionContext) {
@@ -297,32 +307,78 @@ async function openRuntime(ctx: ExtensionContext) {
   runtime.deliverAsync = deliver ? () => deliver(runtime) : undefined;
   runtime.flushUsage = flushUsage ? () => flushUsage(runtime) : undefined;
   // A later open that succeeds clears the failed start's message; the watcher, started anew, renders the real status.
-  if (s.startError) { s.startError = false; stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); }
-  if (ctx.hasUI) void trackStatus(s, ctx.ui, runtime, STATUS_VIEW).catch(() => {});
+  if (s.startError) { s.startError = undefined; stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); }
+  if (ctx.hasUI) void trackStatus(s, ctx.ui, runtime, statusView(s, ctx.ui)).catch(() => {});
   return runtime;
 }
 const STATUS = { status: "pi-teamwork", widget: "pi-teamwork-steps" };
-const stopStatusOf = (sessionId: string, ui?: ExtensionContext["ui"]) => stopStatus(sessionStates.get(sessionId), STATUS, ui);
-/** The footer status and the checklist above the editor: short, with the approval count first, since the footer joins every extension's status and cuts the line at the width. */
-const STATUS_VIEW = {
+type Ui = ExtensionContext["ui"];
+// trackStatus clears STATUS.widget on every render that returns no lines, so the checklist has a widget of its own.
+const WIDGET_KEY = "pi-teamwork-checklist";
+/** The checklist's lines, painted by kind: a worker's text is data, so its control characters go before any colour. */
+function checklistLines(state: Readonly<WorkflowsState> | undefined, now: number, paint: (kind: ChecklistKind, text: string) => string) {
+  if (!state) return [];
+  const parked = parkedByConversation();
+  const running = state.jobs.filter((job) => job.status === "running");
+  const command = (workflowId: string, index: number) => {
+    const job = running.find((item) => item.workflowId === workflowId && item.taskIndex === index);
+    return job ? parked.get(job.conversationId)?.[0]?.command : undefined;
+  };
+  return checklist(state.workflows, { now, paint: (kind, text) => paint(kind, replaceControlCharacters(text)), approval: command });
+}
+/** Installs, redraws or removes the checklist above the editor: it shows while a workflow runs, and for a failed session start. */
+function syncWidget(s: SessionUiState, ui: Ui) {
+  const active = s.state?.workflows.some((workflow) => workflow.status === "running" || workflow.status === "cancelling") === true;
+  if (!active && !s.startError) { if (s.widgetShown) { s.widgetShown = false; s.widget = undefined; ui.setWidget(WIDGET_KEY, undefined); } return; }
+  if (s.widgetShown) { s.widget?.sync(); return; }
+  s.widgetShown = true;
+  ui.setWidget(WIDGET_KEY, (tui, theme) => {
+    const paints: Record<ChecklistKind, (text: string) => string> = {
+      header: (text) => theme.bold(theme.fg("accent", text)), running: (text) => theme.fg("accent", text), done: (text) => theme.fg("success", text),
+      failed: (text) => theme.fg("error", text), aborted: (text) => theme.fg("muted", text), pending: (text) => theme.fg("muted", text),
+      approval: (text) => theme.fg("warning", text), detail: (text) => theme.fg("dim", text), more: (text) => theme.fg("dim", text),
+    };
+    let timer: ReturnType<typeof setInterval> | undefined;
+    // The elapsed times tick only while a task runs.
+    const tick = () => {
+      const running = s.state?.workflows.some((workflow) => workflow.tasks.some((task) => task.status === "running")) === true;
+      if (running && !timer) timer = setInterval(() => tui.requestRender(), 1000);
+      else if (!running && timer) { clearInterval(timer); timer = undefined; }
+    };
+    const handle = { sync() { tick(); tui.requestRender(); } };
+    s.widget = handle;
+    tick();
+    return {
+      render(width: number) {
+        const error = s.startError ? [theme.fg("error", replaceControlCharacters(`pi-teamwork: ${s.startError}`))] : [];
+        return [...error, ...checklistLines(s.state, Date.now(), (kind, text) => paints[kind](text))].map((line) => truncateToWidth(line, width, "…"));
+      },
+      invalidate() {},
+      dispose() { if (timer) clearInterval(timer); timer = undefined; if (s.widget === handle) s.widget = undefined; },
+    };
+  }, { placement: "aboveEditor" });
+}
+/** Stops the status watch and removes the checklist. */
+function stopStatusOf(sessionId: string, ui?: Ui) {
+  const s = sessionStates.get(sessionId);
+  stopStatus(s, STATUS, ui);
+  if (s) { s.widget = undefined; s.widgetShown = false; s.state = undefined; }
+  ui?.setWidget(WIDGET_KEY, undefined);
+}
+/** Redraws on every workflow or parked-call change. The status bar has no entry: the checklist above the editor says it all. */
+const statusView = (s: SessionUiState, ui: Ui) => ({
   ...STATUS,
   doc: Workflows,
   onChange: (redraw: () => void) => onParkedChange(redraw),
   render(state: Readonly<WorkflowsState>) {
-    const parked = parkedByConversation();
-    const running = state.jobs.filter((job) => job.status === "running");
-    const waiting = running.reduce((count, job) => count + (parked.get(job.conversationId)?.length ?? 0), 0);
-    const queued = state.workflows.some((workflow) => workflow.status === "running" && workflow.tasks.some((task) => task.status === "pending"));
-    const jobOf = (workflowId: string, index: number) => running.find((job) => job.workflowId === workflowId && job.taskIndex === index);
-    return {
-      status: running.length || queued ? `teamwork ${[waiting ? `${waiting} approval` : "", `${running.length} running`, queued ? "queued" : ""].filter(Boolean).join(" · ")} · /teamwork` : undefined,
-      lines: checklist(state.workflows, (workflowId, index) => { const job = jobOf(workflowId, index); return !!job && parked.has(job.conversationId); }),
-    };
+    s.state = state;
+    syncWidget(s, ui);
+    return { status: undefined, lines: [] };
   },
-};
+});
 async function resumeJobs(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId();
-  stateForSession(sid).startError = false;
+  stateForSession(sid).startError = undefined;
   if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); return; }
   const runtime = await openRuntime(ctx);
   const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
@@ -600,7 +656,7 @@ export default function (pi: ExtensionAPI) {
       } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
       if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
       if (params.mode === "parallel" && tasks.length > 1) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
-      const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running" };
+      const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
       return await launch(runtime, workflow, trees, signal, onUpdate);
     },
   });
@@ -615,7 +671,7 @@ export default function (pi: ExtensionAPI) {
       const origin = state.workflows.find((item) => item.id === job.workflowId)?.tasks[job.taskIndex];
       if (!origin) throw new Error(`The task of job ${job.id} is gone`);
       const task: Task = { role: origin.role, task: params.message, instructions: origin.instructions, tools: [...origin.tools], provider: origin.provider, modelId: origin.modelId, thinkingLevel: origin.thinkingLevel, ...(origin.cwd ? { cwd: origin.cwd } : {}), ...(origin.branch ? { branch: origin.branch } : {}), resume: job.conversationId, status: "pending" };
-      const workflow: Workflow = { id: crypto.randomUUID().slice(0, 8), mode: "single", cwd: state.workflows.find((item) => item.id === job.workflowId)?.cwd ?? ctx.cwd, ...workerSettings(pi), tasks: [task], status: "running" };
+      const workflow: Workflow = { id: crypto.randomUUID().slice(0, 8), mode: "single", cwd: state.workflows.find((item) => item.id === job.workflowId)?.cwd ?? ctx.cwd, ...workerSettings(pi), tasks: [task], status: "running", startedAt: Date.now() };
       return await launch(runtime, workflow, [], signal, onUpdate);
     },
   });
@@ -675,9 +731,10 @@ export default function (pi: ExtensionAPI) {
     void resumeJobs(ctx).then(async () => {
       if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(sid, await openRuntime(ctx));
     }).catch((error) => {
-      stateForSession(sid).startError = true;
+      const s = stateForSession(sid);
+      s.startError = error instanceof Error ? error.message : String(error);
       stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined);
-      if (ctx.hasUI) ctx.ui.setStatus("pi-teamwork", replaceControlCharacters(error instanceof Error ? error.message : String(error)));
+      if (ctx.hasUI) syncWidget(s, ctx.ui);
     });
   });
   pi.on("session_shutdown", async (event, ctx) => {

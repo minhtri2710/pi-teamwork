@@ -99,19 +99,37 @@ test("chain consumes one active slot and cancellation is durable", () => {
   assert.equal(activeTaskSlots([active]), 0);
 });
 
-test("the checklist shows running workflows' tasks with their state and cuts a long list with a count", () => {
-  const task = (role: string, status: string) => ({ role, task: `${role} work`, status }) as any;
-  const workflows = [
-    { id: "w1", mode: "chain", status: "running", tasks: [task("scout", "done"), task("builder", "running"), task("tester", "pending")] },
-    { id: "w0", mode: "single", status: "done", tasks: [task("old", "done")] },
-  ] as any;
-  assert.deepEqual(checklist(workflows, (id, index) => id === "w1" && index === 1), ["w1 · chain · 1/3 done", "  ✓ scout: scout work", "  ! builder: builder work (awaiting approval)", "  ○ tester: tester work"]);
-  const long = [{ id: "w2", mode: "parallel", status: "running", tasks: Array.from({ length: 9 }, (_, i) => task(`r${i}`, i ? "pending" : "failed")) }] as any;
-  const lines = checklist(long);
+test("the checklist paints a header and a line per task, numbers repeated roles, and cuts a long list with a count", () => {
+  const now = 1_000_000;
+  const seen: string[] = [];
+  const paint = (kind: string, text: string) => { seen.push(kind); return text; };
+  const task = (role: string, status: string, extra: object = {}) => ({ role, task: `${role} work. More detail`, status, ...extra }) as any;
+  const parallel = { id: "e9b28e33", mode: "parallel", status: "running", startedAt: now - 192_000, tasks: [
+    task("ocr-reviewer", "running", { startedAt: now - 65_000 }),
+    task("ocr-reviewer", "done", { startedAt: now - 160_000, endedAt: now }),
+    task("ocr-reviewer", "failed", { startedAt: now - 12_000, endedAt: now, error: "403 permission_denied\nstack" }),
+    task("worker", "running", { startedAt: now - 5_000 }),
+    task("ocr-reviewer", "pending"),
+  ] } as any;
+  assert.deepEqual(checklist([parallel], { now, paint, approval: (id, index) => id === "e9b28e33" && index === 3 ? "git  push --force" : undefined, max: 20 }), [
+    "● e9b28e33 · parallel · 1/5 done · 1 failed · 3m12s · 1 queued · 1 awaiting approval · /teamwork",
+    "  ● ocr-reviewer #1  1m05s   ocr-reviewer work",
+    "  ✓ ocr-reviewer #2  2m40s   ocr-reviewer work",
+    "  ✗ ocr-reviewer #3  12s     403 permission_denied",
+    "  ! worker  awaiting approval  git push --force",
+    "  ○ ocr-reviewer #4  queued  ocr-reviewer work",
+  ]);
+  assert.deepEqual([...new Set(seen)], ["header", "approval", "running", "detail", "done", "failed", "pending"]);
+  const done = { id: "w0", mode: "single", status: "done", tasks: [task("old", "done")] } as any;
+  assert.deepEqual(checklist([done], { now }), []);
+  // The first header alone names the pane; a task without a start has no time, and an old record has no workflow time.
+  const second = { id: "w2", mode: "chain", status: "cancelling", tasks: [task("scout", "running")] } as any;
+  assert.deepEqual(checklist([second, second], { now }), ["● w2 · chain · 0/1 done · cancelling · /teamwork", "  ● scout  scout work", "● w2 · chain · 0/1 done · cancelling", "  ● scout  scout work"]);
+  const long = { id: "w3", mode: "parallel", status: "running", tasks: Array.from({ length: 9 }, (_, i) => task(`r${i}`, "pending")) } as any;
+  const lines = checklist([long], { now, paint });
   assert.equal(lines.length, 7);
-  assert.equal(lines[0], "w2 · parallel · 0/9 done · 1 failed");
   assert.equal(lines.at(-1), "  ⋮ 4 more");
-  assert.deepEqual(checklist([workflows[1]]), []);
+  assert.equal(seen.at(-1), "more");
   assert.equal(brief("Repos: /Users/me/Work/pi-swarm and ~/x/pi-schedule.\n Fix ./src/a.ts"), "Repos: pi-swarm and pi-schedule. Fix a.ts");
   assert.equal(brief("Edit src/foo/bar.ts and (docs/x.md)"), "Edit bar.ts and (x.md)");
   assert.equal(brief("See https://example.com/a/b/c.html and the a/b/c.ts"), "See https://example.com/a/b/c.html and the c.ts");

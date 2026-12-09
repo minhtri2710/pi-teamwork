@@ -1,5 +1,6 @@
-export type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; output?: string; error?: string };
-export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; error?: string };
+/** `startedAt` and `endedAt` are epoch milliseconds; a task that never started has neither, and an unfinished one has no `endedAt`. */
+export type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string };
+export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; startedAt?: number; error?: string };
 
 /**
  * Whether a workflow may be dropped from the stored list when it grows past its cap: only one that is over and, when it
@@ -36,6 +37,7 @@ export function finishCancelling(workflow: Pick<WorkflowState, "status">, runnin
 export function settleWorkflowTask(workflow: WorkflowState, index: number, status: "done" | "failed" | "aborted", output?: string, error?: string) {
   const task = workflow.tasks[index];
   if (!task || (task.status !== "running" && task.status !== "pending")) return false;
+  if (task.startedAt !== undefined) task.endedAt = Date.now();
   if (workflow.status === "cancelling" || workflow.status === "cancelled") {
     task.status = "aborted";
     delete task.output;
@@ -79,20 +81,45 @@ const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "�
 // A path starts at a token boundary (the text's start, whitespace or an opening bracket or quote), so a URL is left whole.
 export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s("'\[{=])(?:~|\.{0,2})?(?:\/?[^\s/:("'\[\{=]+\/)+([^\s/]+)/g, (match, lead: string, name: string, offset: number, text: string) => /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text.slice(offset + lead.length)) ? match : lead + name);
 
+/** A duration for a status line: `45s`, `3m12s`, `1h05m`. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  if (h) return `${h}h${String(m).padStart(2, "0")}m`;
+  return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+/** The parts of the checklist that take their own colour; `paint` wraps one whole segment of a line. */
+export type ChecklistKind = "header" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "more";
+export type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] };
+
 /**
- * The live checklist of running workflows, one task per line, at most `max` lines across them: a list cut short says how
- * many tasks it left out. `approval` marks a running task whose worker waits on a parked call. Empty once none runs.
+ * The live checklist of running workflows, at most `max` lines across them; a cut list says how many lines it left out.
+ * Each workflow has a header (progress, time since it started, queue) and a line per task: its mark, role, time and what
+ * it does, or why it failed. `approval` gives the command a running task's worker waits on, when pi-guards parked one.
+ * Empty once no workflow runs.
  */
-export function checklist(workflows: readonly (Omit<WorkflowState, "tasks"> & { id: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] })[], approval: (workflowId: string, index: number) => boolean = () => false, max = 7): string[] {
+export function checklist(workflows: readonly ChecklistWorkflow[], options: { now: number; paint?: (kind: ChecklistKind, text: string) => string; approval?: (workflowId: string, index: number) => string | undefined; max?: number }): string[] {
+  const { now, paint = (_kind, text) => text, approval = () => undefined, max = 7 } = options;
   const lines: string[] = [];
-  for (const workflow of workflows.filter((item) => item.status === "running" || item.status === "cancelling")) {
-    const done = workflow.tasks.filter((task) => task.status === "done").length;
-    const failed = workflow.tasks.filter((task) => task.status === "failed" || task.status === "aborted").length;
-    lines.push(`${workflow.id} · ${workflow.mode} · ${done}/${workflow.tasks.length} done${failed ? ` · ${failed} failed` : ""}${workflow.status === "cancelling" ? " · cancelling" : ""}`);
+  for (const [position, workflow] of workflows.filter((item) => item.status === "running" || item.status === "cancelling").entries()) {
+    const count = (...statuses: WorkflowTask["status"][]) => workflow.tasks.filter((task) => statuses.includes(task.status)).length;
+    const parked = workflow.tasks.map((task, index) => task.status === "running" ? approval(workflow.id, index) : undefined);
+    const waiting = parked.filter((command) => command !== undefined).length;
+    const failed = count("failed", "aborted"), queued = count("pending");
+    const head = [`${MARK.running} ${workflow.id}`, workflow.mode, `${count("done")}/${workflow.tasks.length} done`, ...(failed ? [`${failed} failed`] : []), ...(workflow.startedAt === undefined ? [] : [formatElapsed(now - workflow.startedAt)]), ...(queued ? [`${queued} queued`] : []), ...(workflow.status === "cancelling" ? ["cancelling"] : [])].join(" · ");
+    lines.push(paint("header", head) + (waiting ? paint("approval", ` · ${waiting} awaiting approval`) : "") + (position === 0 ? paint("header", " · /teamwork") : ""));
+    const names = workflow.tasks.map((task, index) => {
+      const same = workflow.tasks.filter((other) => other.role === task.role);
+      return same.length > 1 ? `${task.role} #${workflow.tasks.slice(0, index).filter((other) => other.role === task.role).length + 1}` : task.role;
+    });
+    const time = (task: ChecklistWorkflow["tasks"][number]) => task.status === "pending" ? "queued" : task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);
+    const times = workflow.tasks.map((task, index) => parked[index] === undefined ? time(task) : "awaiting approval");
+    const width = Math.max(0, ...times.filter((_, index) => parked[index] === undefined).map((text) => text.length));
     workflow.tasks.forEach((task, index) => {
-      const mark = task.status === "running" && approval(workflow.id, index) ? MARK.approval : MARK[task.status];
-      lines.push(`  ${mark} ${task.role}: ${brief(task.task)}${mark === MARK.approval ? " (awaiting approval)" : ""}`);
+      const awaiting = parked[index] !== undefined;
+      const detail = awaiting ? parked[index]!.replace(/\s+/g, " ") : task.status === "failed" && task.error ? task.error.split("\n")[0] : brief(task.task).split(/\.\s/)[0];
+      const lead = `  ${MARK[awaiting ? "approval" : task.status]} ${names[index]}${width ? `  ${times[index].padEnd(width)}` : ""}`;
+      lines.push(paint(awaiting ? "approval" : task.status, detail ? lead : lead.trimEnd()) + (detail ? paint("detail", `  ${detail}`) : ""));
     });
   }
-  return lines.length > max ? [...lines.slice(0, max - 1), `  ⋮ ${lines.length - max + 1} more`] : lines;
+  return lines.length > max ? [...lines.slice(0, max - 1), paint("more", `  ⋮ ${lines.length - max + 1} more`)] : lines;
 }
