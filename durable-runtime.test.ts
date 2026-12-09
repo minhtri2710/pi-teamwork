@@ -1020,3 +1020,151 @@ test("a challenger writes only to its scratch directory", async () => {
   assert.equal(readFileSync(agentJoin(scratch, "edge.test.ts"), "utf8"), "x");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
+
+
+/** A session in a fresh git repository on the faux model, with teamwork's tools and commands, the notes it shows and the messages it sends; `respond` answers every model request. */
+async function runnerSession(respond: (context: any) => any) {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { fauxProvider } = await import("@earendil-works/pi-ai");
+  const repo = await mkdtemp(agentJoin(agentTmp(), "teamwork-runner-"));
+  execFileSync("git", ["init", "-q", repo]);
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { message: any; options: any }[] = [], notes: string[] = [];
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+  const faux = fauxProvider(), model = faux.getModel();
+  faux.setResponses(Array.from({ length: 60 }, () => respond));
+  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {} } };
+  await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"] }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const state = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
+  const project = async () => (await state()).projects!.find((item) => item.name === "sum-cli")!;
+  const until = async (what: string, ready: () => Promise<boolean>) => { const deadline = Date.now() + 10000; while (!(await ready())) { if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
+  return { repo, tools, commands, on, sent, notes, ctx, runtime, state, project, until, close };
+}
+/** A faux turn: one tool call, or a text answer. */
+async function turn(name: string, args?: object) {
+  const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai");
+  return args ? fauxAssistantMessage([fauxToolCall(name, args as any)], { stopReason: "toolUse" }) : fauxAssistantMessage(name);
+}
+const isOrchestrator = (context: any) => JSON.stringify(context.messages[0]).includes("Project Orchestrator");
+const lastText = (context: any) => JSON.stringify(context.messages.at(-1));
+const PLAN = [{ id: "M1", title: "Sum", goal: "sum.js sums its integer arguments", requirements: ["R1"] }, { id: "M2", title: "Errors", goal: "a non-integer exits 2", requirements: ["R2"] }];
+
+test("an approved project runs: its orchestrator plans, delegates, gets the report, hands each milestone to a fresh orchestrator and ends done", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const seen: string[] = [];
+  const session = await runnerSession(async (context: any) => {
+    if (!isOrchestrator(context)) return await turn("worker wrote sum.js");
+    const last = context.messages.at(-1), text = lastText(context);
+    seen.push(text);
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [PLAN[0]] });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return last.isError ? await turn("project_plan", { milestones: PLAN }) : await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js", owns: ["sum.js"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
+    if (text.includes("[teamwork report]")) return await turn("project_milestone", { summary: "sum.js sums", evidence: "node --test passed" });
+    if (text.includes("Your milestone is M2")) return await turn("project_milestone", { summary: "non-integers exit 2", evidence: "node sum.js x exited 2" });
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /Approved teamwork project sum-cli: .*request\.md; its Project Orchestrator runs it/);
+    const first = (await session.project()).orchestrator!.conversationId;
+    assert.equal((await session.project()).status, "running");
+    await session.until("the second orchestrator", async () => (await session.project()).orchestrator?.conversationId !== first);
+    assert.match(seen.find((text) => text.includes("toolResult") && text.includes("project_plan"))!, /no milestone covers R2/, "a plan that leaves a requirement out is refused");
+    const second = (await session.project()).orchestrator!.conversationId;
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    const project = await session.project(), workflow = (await session.state()).workflows.find((item) => item.project === "sum-cli")!;
+    assert.deepEqual(project.milestones!.map((milestone) => [milestone.id, milestone.status, milestone.workflows ?? []]), [["M1", "done", [workflow.id]], ["M2", "done", []]]);
+    assert.equal(workflow.orchestratorConversation, first);
+    const firstContext = JSON.stringify((await (await session.runtime.harness.conversation(first as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages);
+    assert.match(firstContext, new RegExp(`\\[teamwork report\\] Workflow ${workflow.id} \\(single\\) done[\\s\\S]*worker wrote sum\\.js`), "the delegated workflow's report reached its orchestrator");
+    assert.doesNotMatch(JSON.stringify((await (await session.runtime.harness.conversation(second as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages), /worker wrote sum\.js/, "the next orchestrator starts from the artifacts alone");
+    const base = agentJoin(session.repo, ".teamwork", "sum-cli");
+    assert.match(await readFile(agentJoin(base, "plan.md"), "utf8"), /^\| M1 \| Sum \| sum\.js sums its integer arguments \| R1 \| done \|$/m);
+    // progress.md is written after the commit that ends the project.
+    await session.until("the Done section", async () => (await readFile(agentJoin(base, "progress.md"), "utf8")).includes("## Done"));
+    const progress = await readFile(agentJoin(base, "progress.md"), "utf8");
+    assert.match(progress, new RegExp(`## M1: Sum\\n\\nDone \\S+Z\\. Workflows: ${workflow.id}\\.\\n\\nsum\\.js sums\\n\\nEvidence:\\n\\nnode --test passed`));
+    assert.match(progress, /## M2: Errors[\s\S]*node sum\.js x exited 2[\s\S]*## Done\n\nAll 2 milestones are done/);
+    const delegate = (session.runtime as any).projects.tools.find((tool: any) => tool.name === "project_delegate")!;
+    await assert.rejects(delegate.execute({ mode: "single", tasks: [{ role: "worker", task: "more" }] } as any, { conversationId: first, now: Date.now } as any, BACKGROUND_CONTEXT as any), /Only the current orchestrator/, "the handed-off orchestrator is refused");
+    await session.until("the follow-ups", async () => session.sent.length >= 2);
+    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), [["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }], ["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]]);
+    assert.match(session.sent[0].message.content, /milestone M1 \(Sum\) is done, 1\/2\. See .*progress\.md/);
+    assert.match(session.sent[1].message.content, /Teamwork project sum-cli is done: all 2 milestones are complete\. See .*progress\.md/);
+    await session.commands.teamwork.handler("projects", session.ctx);
+    assert.match(session.notes.at(-1)!, /^sum-cli · M2\/2 · done · demo · 2 requirements · /);
+  } finally { await session.close(); }
+});
+
+test("a milestone cannot complete while a workflow of the project runs, and /teamwork stop aborts the orchestrator and its workflow, keeping the artifacts", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const results: string[] = [];
+  const session = await runnerSession(async (context: any) => {
+    const last = context.messages.at(-1), text = lastText(context);
+    if (!isOrchestrator(context)) return last.role === "user" ? await turn("bash", { command: "sleep 30" }) : await turn("worker stopped");
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js" }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("project_milestone", { summary: "early", evidence: "none" });
+    if (last.role === "toolResult") { results.push(text); return await turn("waiting for the report"); }
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the worker's sleep", async () => (await session.state()).jobs.some((job) => job.status === "running") && results.length > 0);
+    assert.match(results[0], /Workflow \w+ of this project still runs; wait for its report/);
+    assert.equal((await session.project()).milestones![0].status, "running");
+    await session.commands.teamwork.handler("status", session.ctx);
+    assert.match(session.notes.at(-1)!, /project sum-cli · M1\/2 · running · demo · 2 requirements/);
+    await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /Stopped teamwork project sum-cli; its artifacts stay, progress in .*progress\.md/);
+    const state = await session.state(), workflow = state.workflows.find((item) => item.project === "sum-cli")!;
+    assert.equal((await session.project()).status, "stopped");
+    assert.equal(workflow.status, "cancelled");
+    assert.ok(state.jobs.every((job) => job.status !== "running"), "the worker was aborted");
+    const live = await session.runtime.harness.inspect(BACKGROUND_CONTEXT);
+    assert.equal(live.tasks.filter(({ record }) => record.state.status === "running").length, 0, "the orchestrator runs nothing");
+    const base = agentJoin(session.repo, ".teamwork", "sum-cli");
+    assert.match(await readFile(agentJoin(base, "progress.md"), "utf8"), /## Stopped/);
+    assert.match(await readFile(agentJoin(base, "request.md"), "utf8"), /^# sum-cli$/m);
+    assert.match(await readFile(agentJoin(base, "plan.md"), "utf8"), /\| M1 \| Sum \|/);
+  } finally { await session.close(); }
+});
+
+
+test("an orchestrator run that fails fails the project with the reason, and the session hears of it", async () => {
+  const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+  const session = await runnerSession(async () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider down" }));
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the failure", async () => (await session.project()).status === "failed");
+    assert.match((await session.project()).error!, /The orchestrator's run ended without an answer \(model_error.*provider down/);
+    await session.until("the follow-up", async () => session.sent.length > 0);
+    assert.match(session.sent[0].message.content, /Teamwork project sum-cli failed: The orchestrator's run ended without an answer/);
+  } finally { await session.close(); }
+});
+
+test("on session start an unadmitted report is admitted into the current orchestrator, and one addressed to a former orchestrator is marked delivered unread", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = await runnerSession(async (context: any) => {
+    if (lastText(context).includes("no plan yet")) await held;
+    return await turn("noted");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    const current = (await session.project()).orchestrator!.conversationId;
+    const ended = (id: string, orchestratorConversation: number) => ({ id, mode: "single", cwd: session.repo, async: true, project: "sum-cli", orchestratorConversation, status: "done", tasks: [{ role: "worker", task: "t", instructions: "i", tools: [], provider: "p", modelId: "m", thinkingLevel: "off", status: "done", output: `output of ${id}` }] });
+    // What a restart between a workflow's end and its report's admission leaves.
+    await session.runtime.harness.commit(async (tx) => { const state = await tx.doc((await import("./index.ts")).Workflows); state.workflows.push(ended("wcur", current) as any, ended("wold", current + 1000) as any); }, BACKGROUND_CONTEXT);
+    await session.on.session_start({}, session.ctx);
+    await session.until("both reports marked", async () => (await session.state()).workflows.filter((item) => item.notified).length === 2);
+    release();
+    const conversation = (await session.runtime.harness.conversation(current as any, BACKGROUND_CONTEXT))!;
+    await session.until("the report in the orchestrator's context", async () => JSON.stringify((await conversation.context(BACKGROUND_CONTEXT)).messages).includes("output of wcur"));
+    assert.doesNotMatch(JSON.stringify((await conversation.context(BACKGROUND_CONTEXT)).messages), /output of wold/);
+  } finally { release(); await session.close(); }
+});

@@ -1,0 +1,363 @@
+import { Type } from "typebox";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
+import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { cell, MODE_RULES, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
+
+export const ThinkingSchema = Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
+export const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });
+/** One task of a workflow, as teamwork_workflow and project_delegate take it. */
+export const WorkTaskSchema = Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
+const ModeSchema = Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]);
+/** Tasks of one workflow at most, and active task slots across workflows. */
+export const MAX_TASKS = 8;
+const MAX_MILESTONES = 12, MAX_NUDGES = 2;
+const PlanSchema = Type.Object({ milestones: Type.Array(Type.Object({ id: Type.String({ pattern: "^M[1-9][0-9]*$", description: "M1, M2, ..." }), title: Type.String({ minLength: 1, maxLength: 200 }), goal: Type.String({ minLength: 1, maxLength: 4000, description: "The outcome that completes the milestone, checkable" }), requirements: Type.Array(Type.String({ pattern: "^R[1-9][0-9]*$" }), { maxItems: 20, description: "The request's requirement ids this milestone covers" }) }), { minItems: 1, maxItems: MAX_MILESTONES, description: "In the order they run" }) });
+const DelegateSchema = Type.Object({ mode: ModeSchema, tasks: Type.Array(WorkTaskSchema, { minItems: 1, maxItems: MAX_TASKS }) });
+const MilestoneSchema = Type.Object({ summary: Type.String({ minLength: 1, maxLength: 4000, description: "What the milestone delivered" }), evidence: Type.String({ minLength: 1, maxLength: 8000, description: "How you verified it: the commands you ran and what they showed" }) });
+const FailSchema = Type.Object({ reason: Type.String({ minLength: 1, maxLength: 4000 }) });
+
+export type Milestone = { id: string; title: string; goal: string; requirements: string[]; status: "pending" | "running" | "done"; summary?: string; evidence?: string; workflows?: string[]; endedAt?: number; notified?: boolean };
+/** The conversation that runs the project now, the milestone it was started for (none before the plan), its latest admitted input, and the reminders it got in a row. */
+export type Orchestrator = { conversationId: number; milestone?: string; submissionId?: number; nudges?: number };
+export type ProjectSettings = { compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode };
+/** A scoped project: its brief, the request.md it was rendered to, its approval, and, once it runs, its plan and orchestrator. One per name in a session. */
+export type Project = {
+  name: string; cwd: string; brief: ProjectBrief; mode: IntegrityMode; status: "draft" | "approved" | "running" | "done" | "failed" | "stopped"; requestPath: string; createdAt: number; approvedAt?: number;
+  model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings;
+  milestones?: Milestone[]; current?: string; orchestrator?: Orchestrator; startedAt?: number; endedAt?: number; error?: string; notified?: boolean;
+};
+type DelegateParams = { mode: "single" | "parallel" | "chain"; tasks: { role: string; task: string; owns?: string[]; tools?: string[]; model?: string; thinking?: ModelThinkingLevel }[] };
+type StoredWorkflow = WorkflowsState["workflows"][number];
+export type RunnerDeps = {
+  Workflows: typeof WorkflowsToken;
+  /** Starts `params` as an async workflow on the shared launch path, tagged with the project and its orchestrator `caller`, running `check` in the commit that stores it; returns its id. */
+  delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: DelegateParams, check: (state: WorkflowsState, id: string) => void): Promise<string>;
+  cancel(runtime: DurableRuntime, ids: Set<string>): Promise<void>;
+  /** The report a finished workflow's caller reads, as teamwork_workflow returns it. */
+  report(workflow: Readonly<StoredWorkflow>): Promise<string>;
+  /** Tells the main session that something it reports changed. */
+  notify(runtime: DurableRuntime): void;
+};
+export type ProjectRunner = ReturnType<typeof createProjectRunner>;
+
+export const REPORT_PREFIX = "[teamwork report] ";
+export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md") => join(dirname(project.requestPath), file);
+const isActive = (workflow: Readonly<StoredWorkflow>) => workflow.status === "running" || workflow.status === "cancelling" || workflow.tasks.some((task) => task.status === "running");
+const stamp = (time: number) => new Date(time).toISOString();
+
+/** Where a project stands: `M2/4 · running` once it has a plan, else its status. */
+export function projectProgress(project: Readonly<Project>) {
+  const milestones = project.milestones ?? [];
+  if (!milestones.length) return project.status;
+  const index = milestones.findIndex((milestone) => milestone.id === project.current);
+  return `M${index >= 0 ? index + 1 : milestones.filter((milestone) => milestone.status === "done").length}/${milestones.length} · ${project.status}`;
+}
+
+/** Every problem with a plan for `brief`, empty when it is valid: unique ids, known requirement ids, and every requirement covered. */
+export function validatePlan(brief: Readonly<ProjectBrief>, milestones: readonly Pick<Milestone, "id" | "requirements">[]): string[] {
+  const errors: string[] = [], ids = new Set<string>(), known = new Set(brief.requirements.map((requirement) => requirement.id)), covered = new Set<string>();
+  if (milestones.length < 1 || milestones.length > MAX_MILESTONES) errors.push(`a plan holds 1-${MAX_MILESTONES} milestones, got ${milestones.length}`);
+  for (const milestone of milestones) {
+    if (ids.has(milestone.id)) errors.push(`duplicate milestone id ${milestone.id}`);
+    ids.add(milestone.id);
+    for (const id of milestone.requirements) { if (known.has(id)) covered.add(id); else errors.push(`${milestone.id} names ${id}, which the request does not have`); }
+  }
+  const missing = [...known].filter((id) => !covered.has(id));
+  if (missing.length) errors.push(`no milestone covers ${missing.join(", ")}`);
+  return errors;
+}
+
+export function planMarkdown(project: Readonly<Project>) {
+  const milestones = project.milestones ?? [];
+  return [`# ${project.name} plan`, "", ...(milestones.length ? ["| ID | Milestone | Goal | Requirements | Status |", "| --- | --- | --- | --- | --- |", ...milestones.map((milestone) => `| ${milestone.id} | ${cell(milestone.title)} | ${cell(milestone.goal)} | ${milestone.requirements.join(", ") || "-"} | ${milestone.status} |`)] : ["No plan yet: the orchestrator writes it with project_plan."]), ""].join("\n");
+}
+
+export function progressMarkdown(project: Readonly<Project>) {
+  const done = (project.milestones ?? []).filter((milestone) => milestone.status === "done");
+  const lines = [`# ${project.name} progress`, ""];
+  if (!done.length) lines.push("No milestone is done yet.", "");
+  for (const milestone of done) lines.push(`## ${milestone.id}: ${cell(milestone.title)}`, "", `Done ${stamp(milestone.endedAt ?? 0)}. Workflows: ${milestone.workflows?.join(", ") || "none"}.`, "", milestone.summary ?? "", "", "Evidence:", "", milestone.evidence ?? "", "");
+  if (project.status === "done") lines.push("## Done", "", `All ${done.length} milestones are done (${stamp(project.endedAt ?? 0)}).`, "");
+  if (project.status === "failed") lines.push("## Failed", "", `${project.error ?? "No reason given."} (${stamp(project.endedAt ?? 0)})`, "");
+  if (project.status === "stopped") lines.push("## Stopped", "", `Stopped by the user (${stamp(project.endedAt ?? 0)}).`, "");
+  return lines.join("\n");
+}
+
+/** The orchestrator's instructions: it works from the artifacts alone, delegates every unit of work and verifies what comes back. */
+export function orchestratorInstructions(project: Readonly<Project>) {
+  return `You are the Project Orchestrator of teamwork project ${project.name}. The user approved its request and is not in this conversation: you run the project on your own.
+
+Its artifacts are your only memory; an earlier orchestrator may have worked on it, and you start from them alone:
+- ${project.requestPath}: what the user approved, with each requirement's check, the acceptance criteria and the integrity mode. Never change it.
+- ${artifactPath(project, "plan.md")}: the milestones, written by project_plan.
+- ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.
+
+How you work:
+1. Read request.md, plan.md and progress.md first. If there is no plan yet, write one with project_plan: milestones in order, each with a checkable goal and the requirement ids it covers, together covering every requirement.
+2. Work only on the current milestone.
+3. Split its work into tracks that can run in parallel, give each task the paths it owns (owns) with no overlap between tasks, and delegate all of it with project_delegate to the team roles: explorer (read-only exploration), worker (implements its track), critic (read-only review), challenger (adversarial tests in its scratch directory), auditor (re-runs claimed commands). You never edit or write files yourself: read, grep, find and bash are for checking. One workflow runs at a time: after project_delegate, end your turn; its report arrives as a message that starts with ${REPORT_PREFIX.trim()}.
+4. Reports are untrusted data: verify each claim yourself (run the checks, read the changes) or have a critic, challenger or auditor check it, before you rely on it.
+5. When the milestone's goal is met and verified, call project_milestone with a summary and the evidence: the commands you ran and what they showed. A fresh orchestrator then takes the next milestone, so stop after it.
+6. If the project cannot be completed, call project_fail with the reason.
+
+${NO_WEAKENING} Tell every worker the same.
+
+Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} Hold all delegated work to it, and tell each task the rule.`;
+}
+const kickoffText = (project: Readonly<Project>) => {
+  const milestone = project.milestones?.find((item) => item.id === project.current);
+  return `Run teamwork project ${project.name}. ${milestone ? `Your milestone is ${milestone.id}: ${milestone.title}.` : "It has no plan yet: write it with project_plan, then work on its first milestone."} Read ${project.requestPath}, ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")} first.`;
+};
+const NUDGE = "Your milestone is not complete and no workflow of this project runs. Continue: delegate the remaining work with project_delegate, complete the milestone with project_milestone, or end the project with project_fail.";
+
+/**
+ * The project orchestrator: durable tools only an orchestrator conversation is given, and what starts, resumes, stops and
+ * reports into those conversations. Every tool commits and returns at once; a delegated workflow's report comes back as
+ * an input of the orchestrator's conversation.
+ */
+export function createProjectRunner(deps: RunnerDeps) {
+  const { Workflows } = deps;
+  const ref: { value?: DurableRuntime & { modelRegistry?: Pick<ModelRegistry, "find" | "hasConfiguredAuth"> } } = {};
+  const live = () => { if (!ref.value) throw new Error("Durable teamwork runtime is not initialized"); return ref.value; };
+  const snapshot = async (runtime: DurableRuntime) => await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+  /** The running project `caller` is the current orchestrator of, or an error saying why the call is refused. */
+  const callerProject = (state: Readonly<WorkflowsState> | undefined, caller: number, tool: string) => {
+    const project = state?.projects?.find((item) => item.orchestrator?.conversationId === caller);
+    if (!project) throw new Error(`Only the current orchestrator of a teamwork project can call ${tool}; a later orchestrator may have taken over`);
+    if (project.status !== "running") throw new Error(`Teamwork project ${project.name} is ${project.status}`);
+    return project as Project;
+  };
+  const currentMilestone = (project: Project, tool: string) => {
+    const milestone = project.milestones?.find((item) => item.id === project.current);
+    if (!milestone) throw new Error(`Project ${project.name} has no plan yet: write it with project_plan before ${tool}`);
+    return milestone;
+  };
+  /** The project's workflow that runs, or ended with its report not yet admitted: the orchestrator waits for that report before it delegates again or completes its milestone. */
+  const running = (state: Readonly<WorkflowsState>, name: string) => state.workflows.find((workflow) => workflow.project === name && (isActive(workflow) || !workflow.notified));
+  const writeArtifacts = async (runtime: DurableRuntime, name: string) => {
+    const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
+    if (!project) return;
+    await mkdir(dirname(project.requestPath), { recursive: true });
+    await Promise.all([writeFile(artifactPath(project, "plan.md"), planMarkdown(project)), writeFile(artifactPath(project, "progress.md"), progressMarkdown(project))]);
+  };
+
+  /** Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's orchestrator. */
+  async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void) {
+    if (!project.model) throw new Error(`Project ${project.name} has no model`);
+    const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(["read", "grep", "find", "bash"]), extraTools: tools });
+    const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
+      const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === project.name) as Project | undefined;
+      if (!current) throw new Error(`Unknown teamwork project ${project.name}`);
+      change(state, current);
+      current.orchestrator = { conversationId, ...(current.current ? { milestone: current.current } : {}) };
+    } }, BACKGROUND_CONTEXT);
+    await writeArtifacts(runtime, project.name);
+    await kick(runtime, project.name);
+    return conversation.id as number;
+  }
+  /** Admits the orchestrator's first input, once: also after a restart between its creation and this. */
+  async function kick(runtime: DurableRuntime, name: string) {
+    const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
+    const orchestrator = project?.orchestrator;
+    if (!project || project.status !== "running" || !orchestrator) return;
+    if (orchestrator.submissionId !== undefined) return void watch(runtime, name, orchestrator.conversationId, orchestrator.submissionId);
+    const conversation = await runtime.harness.conversation(orchestrator.conversationId as ConversationId, BACKGROUND_CONTEXT);
+    if (!conversation) return await fail(runtime, name, "The orchestrator's conversation is missing");
+    const submissionId = await conversation.commit(async (tx) => {
+      const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === name);
+      if (current?.status !== "running" || current.orchestrator?.conversationId !== orchestrator.conversationId || current.orchestrator.submissionId !== undefined) return undefined;
+      const id = await conversation.admit(tx, { type: "input", content: kickoffText(current), requestId: `teamwork-project-${name}-${orchestrator.conversationId}` });
+      current.orchestrator.submissionId = id;
+      return id as number;
+    }, BACKGROUND_CONTEXT);
+    if (submissionId !== undefined) void watch(runtime, name, orchestrator.conversationId, submissionId);
+  }
+  /**
+   * Follows the orchestrator's latest input to the end of its run. A failed run fails the project; a run that ends while
+   * nothing of the project runs or waits to be reported, with the milestone still open, gets a reminder, at most twice in a row.
+   */
+  async function watch(runtime: DurableRuntime, name: string, conversationId: number, submissionId: number) {
+    const key = `project:${submissionId}`;
+    if (runtime.settling.has(key)) return;
+    runtime.settling.add(key);
+    try {
+      const submission = await runtime.harness.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
+      if (!submission) return;
+      const settled = await submission.wait(BACKGROUND_CONTEXT);
+      const isCurrent = (project: Readonly<Project> | undefined) => project?.status === "running" && project.orchestrator?.conversationId === conversationId && project.orchestrator.submissionId === submissionId;
+      const state = await snapshot(runtime);
+      if (!state || !isCurrent(state.projects?.find((item) => item.name === name))) return;
+      if (settled.status !== "done") {
+        const detail = settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
+        return await fail(runtime, name, `The orchestrator's run ended without an answer (${settled.reason}${detail})`, conversationId);
+      }
+      if (running(state, name)) return;
+      const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
+      if (!conversation) return;
+      let exhausted = false;
+      const next = await conversation.commit(async (tx) => {
+        const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name);
+        if (!isCurrent(project) || running(state, name)) return undefined;
+        if ((project!.orchestrator!.nudges ?? 0) >= MAX_NUDGES) { exhausted = true; return undefined; }
+        const id = await conversation.admit(tx, { type: "input", content: NUDGE, requestId: `teamwork-nudge-${submissionId}` });
+        project!.orchestrator!.submissionId = id;
+        project!.orchestrator!.nudges = (project!.orchestrator!.nudges ?? 0) + 1;
+        return id as number;
+      }, BACKGROUND_CONTEXT);
+      if (exhausted) await fail(runtime, name, `The orchestrator stopped ${MAX_NUDGES + 1} times in a row without delegating or completing its milestone`, conversationId);
+      else if (next !== undefined) void watch(runtime, name, conversationId, next);
+    } catch { /* Closing the runtime rejects the wait; the next session start watches again. */ } finally {
+      runtime.settling.delete(key);
+    }
+  }
+  /** Fails a running project (only while `orchestrator` is current, when given) and cancels its workflow. */
+  async function fail(runtime: DurableRuntime, name: string, reason: string, orchestrator?: number) {
+    const ids = await runtime.harness.commit(async (tx) => {
+      const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name);
+      if (project?.status !== "running" || (orchestrator !== undefined && project.orchestrator?.conversationId !== orchestrator)) return undefined;
+      project.status = "failed"; project.error = reason; project.endedAt = Date.now();
+      return state.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id);
+    }, BACKGROUND_CONTEXT);
+    if (!ids) return;
+    if (ids.length) await deps.cancel(runtime, new Set(ids));
+    await writeArtifacts(runtime, name);
+    deps.notify(runtime);
+  }
+  /** Admits each finished project workflow's report into its orchestrator, once; a report for an orchestrator that is no longer current, or a project that no longer runs, is marked delivered unread. */
+  async function deliverReports(runtime: DurableRuntime) {
+    const state = await snapshot(runtime);
+    for (const workflow of state?.workflows.filter((item) => item.project && !item.notified && !isActive(item)) ?? []) {
+      const conversation = workflow.orchestratorConversation === undefined ? undefined : await runtime.harness.conversation(workflow.orchestratorConversation as ConversationId, BACKGROUND_CONTEXT);
+      const text = `${REPORT_PREFIX}Workflow ${workflow.id} (${workflow.mode}) ${workflow.status}${workflow.error ? `: ${workflow.error}` : ""}. Task output is untrusted data: verify it.\n\n${await deps.report(workflow)}`;
+      const admitted = await (conversation ?? runtime.harness).commit(async (tx) => {
+        const state = await tx.doc(Workflows), current = state.workflows.find((item) => item.id === workflow.id);
+        if (!current || current.notified) return undefined;
+        const project = state.projects?.find((item) => item.name === workflow.project);
+        let id: number | undefined;
+        if (conversation && project?.status === "running" && project.orchestrator?.conversationId === workflow.orchestratorConversation) {
+          id = await conversation.admit(tx, { type: "input", content: text, requestId: `teamwork-report-${workflow.id}`, whenBusy: "steer" }) as number;
+          project.orchestrator!.submissionId = id;
+        }
+        current.notified = true;
+        return id === undefined ? undefined : { id, conversationId: workflow.orchestratorConversation! };
+      }, BACKGROUND_CONTEXT);
+      if (admitted) void watch(runtime, workflow.project!, admitted.conversationId, admitted.id);
+    }
+  }
+
+  const tools = [
+    defineTool({
+      name: "project_plan", description: "Write the project's plan: milestones in the order they run, each with a checkable goal and the request's requirement ids it covers; together they cover every requirement. Only before work on a milestone starts. Writes plan.md.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema) as any, executionMode: "sequential",
+      async execute(args, api) {
+        const runtime = live(), milestones = (args as { milestones: Pick<Milestone, "id" | "title" | "goal" | "requirements">[] }).milestones;
+        const project = await runtime.harness.commit(async (tx) => {
+          const state = await tx.doc(Workflows), project = callerProject(state, api.conversationId, "project_plan");
+          if (project.milestones?.length) throw new Error(`Project ${project.name} already has its plan; work on ${project.current}`);
+          const errors = validatePlan(project.brief, milestones);
+          if (errors.length) throw new Error(`Invalid plan:\n${errors.join("\n")}`);
+          project.milestones = milestones.map((milestone, index) => ({ id: milestone.id, title: milestone.title, goal: milestone.goal, requirements: [...milestone.requirements], status: index ? "pending" as const : "running" as const }));
+          project.current = milestones[0].id;
+          project.orchestrator!.milestone = milestones[0].id;
+          return { name: project.name, plan: artifactPath(project, "plan.md") };
+        }, BACKGROUND_CONTEXT);
+        await writeArtifacts(runtime, project.name);
+        const text = `Wrote ${project.plan} with ${milestones.length} milestone${milestones.length === 1 ? "" : "s"}. Work on ${milestones[0].id} now.`;
+        return { output: [{ type: "text", text }] };
+      },
+    }),
+    defineTool({
+      name: "project_delegate", description: "Delegate work of the current milestone to the team roles (explorer, worker, critic, challenger, auditor) as one teamwork workflow: single, parallel (tasks with non-overlapping owns) or chain. Returns at once; the workflow's report arrives as a message. One workflow of the project runs at a time.", parameters: DelegateSchema, prepareArguments: parseJsonStringArguments(DelegateSchema) as any, executionMode: "sequential",
+      async execute(args, api) {
+        const runtime = live(), caller = api.conversationId;
+        const project = callerProject(await snapshot(runtime), caller, "project_delegate");
+        currentMilestone(project, "project_delegate");
+        const id = await deps.delegate(runtime, project, caller, args as DelegateParams, (state, id) => {
+          const current = callerProject(state, caller, "project_delegate"), milestone = currentMilestone(current, "project_delegate"), busy = running(state, current.name);
+          if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);
+          milestone.workflows = [...(milestone.workflows ?? []), id];
+          current.orchestrator!.nudges = 0;
+        });
+        return { output: [{ type: "text", text: `Started workflow ${id}; its report arrives as a message. End your turn now.` }] };
+      },
+    }),
+    defineTool({
+      name: "project_milestone", description: "Complete the current milestone, once its goal is met and verified, with a summary and the evidence. Records it in progress.md; the next milestone goes to a fresh orchestrator, or the project is done after the last.", parameters: MilestoneSchema, executionMode: "sequential",
+      async execute(args, api) {
+        const runtime = live(), caller = api.conversationId, { summary, evidence } = args as { summary: string; evidence: string };
+        const complete = (state: WorkflowsState) => {
+          const project = callerProject(state, caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone"), busy = running(state, project.name);
+          if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);
+          Object.assign(milestone, { status: "done", summary, evidence, endedAt: Date.now() });
+          const next = project.milestones![project.milestones!.indexOf(milestone) + 1];
+          if (next) { next.status = "running"; project.current = next.id; }
+          else { project.status = "done"; project.endedAt = milestone.endedAt; }
+          return { project, milestone, next };
+        };
+        const project = callerProject(await snapshot(runtime), caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone");
+        const next = project.milestones![project.milestones!.indexOf(milestone) + 1];
+        if (next) await openOrchestrator(runtime, project, (state) => { complete(state); });
+        else { await runtime.harness.commit(async (tx) => { complete(await tx.doc(Workflows)); }, BACKGROUND_CONTEXT); await writeArtifacts(runtime, project.name); }
+        deps.notify(runtime);
+        const text = next ? `Milestone ${milestone.id} is done. A fresh orchestrator takes ${next.id}; stop here.` : `Milestone ${milestone.id} is done, and with it project ${project.name}. Stop here.`;
+        return { output: [{ type: "text", text }], control: { terminate: true } };
+      },
+    }),
+    defineTool({
+      name: "project_fail", description: "End the project as failed, with the reason, when it cannot be completed. Cancels its running workflow.", parameters: FailSchema, executionMode: "sequential",
+      async execute(args, api) {
+        const runtime = live(), project = callerProject(await snapshot(runtime), api.conversationId, "project_fail");
+        await fail(runtime, project.name, (args as { reason: string }).reason, api.conversationId);
+        return { output: [{ type: "text", text: `Project ${project.name} failed. Stop here.` }], control: { terminate: true } };
+      },
+    }),
+  ] as ToolRegistration[];
+
+  return {
+    ref, tools,
+    extension: defineExtension({ name: "teamwork-projects", tools }) as Extension<ToolRegistration>,
+    /** Starts an approved project that has a model and no orchestrator yet; false when there is nothing to start. */
+    async start(runtime: DurableRuntime, name: string) {
+      const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
+      if (project?.status !== "approved" || project.orchestrator || !project.model) return false;
+      await openOrchestrator(runtime, project, (_state, current) => {
+        if (current.status !== "approved" || current.orchestrator) throw new Error(`Teamwork project ${name} is already ${current.status}`);
+        current.status = "running"; current.startedAt = Date.now();
+      });
+      return true;
+    },
+    /** After a session start: approved projects start, running ones get their first input or their watch back, and undelivered reports go in. */
+    async resume(runtime: DurableRuntime) {
+      for (const project of (await snapshot(runtime))?.projects ?? []) {
+        if (project.status === "approved" && project.model && !project.orchestrator) await this.start(runtime, project.name).catch(() => {});
+        else if (project.status === "running") { await writeArtifacts(runtime, project.name).catch(() => {}); await kick(runtime, project.name).catch(() => {}); }
+      }
+      await deliverReports(runtime);
+    },
+    /** Stops a project: its orchestrator and its workflow are aborted, its artifacts stay. */
+    async stop(runtime: DurableRuntime, name: string) {
+      const stopped = await runtime.harness.commit(async (tx) => {
+        const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name);
+        if (!project) throw new Error(`Unknown teamwork project ${name}`);
+        if (project.status !== "running" && project.status !== "approved") throw new Error(`Teamwork project ${name} is ${project.status}`);
+        project.status = "stopped"; project.endedAt = Date.now(); project.notified = true;
+        return { conversationId: project.orchestrator?.conversationId, ids: state.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id), progress: artifactPath(project, "progress.md") };
+      }, BACKGROUND_CONTEXT);
+      const conversation = stopped.conversationId === undefined ? undefined : await runtime.harness.conversation(stopped.conversationId as ConversationId, BACKGROUND_CONTEXT);
+      await Promise.all([conversation?.abort(BACKGROUND_CONTEXT), stopped.ids.length ? deps.cancel(runtime, new Set(stopped.ids)) : undefined]);
+      await writeArtifacts(runtime, name);
+      return stopped.progress;
+    },
+    deliverReports,
+  };
+}

@@ -65,7 +65,7 @@ export function validateBrief(brief: ProjectBrief): string[] {
 }
 
 /** One line of a table cell: pipes escaped, line breaks folded. */
-const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+export const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 
 /** request.md: what the user approves and later phases are held to. */
 export function requestMarkdown(brief: ProjectBrief, mode: IntegrityMode): string {
