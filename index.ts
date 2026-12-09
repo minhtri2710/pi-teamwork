@@ -1,5 +1,5 @@
-import { Type } from "typebox";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -611,48 +611,99 @@ function reportOf(workflow: Readonly<Workflow>) {
   return workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
 }
 
+/**
+ * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
+ * as one follow-up message (see `deliverAsync`). The worktrees made for it go when it cannot be stored.
+ */
+async function launch(runtime: DrivableRuntime, workflow: Workflow, trees: readonly { undo(): Promise<void> }[], signal: AbortSignal | undefined, onUpdate: ((event: any) => void) | undefined) {
+  try {
+    await runtime.harness.commit(async (tx) => {
+      const current = await tx.doc(Workflows);
+      const active = activeTaskSlots(current.workflows);
+      const requested = workflow.mode === "chain" ? 1 : workflow.tasks.length;
+      if (active + requested > MAX_TASKS) throw new Error(`At most ${MAX_TASKS} active teamwork task slots are allowed`);
+      // A follow-up takes a conversation only while nothing else runs or waits to run in it; checked here, in the commit that stores it, so two sends cannot both pass.
+      for (const task of workflow.tasks) {
+        if (task.resume === undefined) continue;
+        const busy = current.jobs.some((job) => job.conversationId === task.resume && job.status === "running") || current.workflows.some((other) => other.status === "running" && other.tasks.some((item) => item.resume === task.resume && (item.status === "pending" || item.status === "running")));
+        if (busy) throw new Error("That worker is still running another message; wait for it, or read it with teamwork_transcript");
+      }
+      current.workflows.push(workflow);
+      if (current.workflows.length > MAX_WORKFLOWS) {
+        const removable = current.workflows.filter(prunable);
+        const dropCount = Math.min(removable.length, current.workflows.length - MAX_WORKFLOWS);
+        if (dropCount > 0) {
+          const dropIds = new Set(removable.slice(0, dropCount).map((item) => item.id));
+          current.workflows = current.workflows.filter((item) => !dropIds.has(item.id));
+          current.jobs = current.jobs.filter((job) => !dropIds.has(job.workflowId));
+        }
+      }
+    }, BACKGROUND_CONTEXT);
+  } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
+  await drive(runtime);
+  if (workflow.async) {
+    // The update names the workflow, as a waiting call's do.
+    onUpdate?.({ content: [{ type: "text", text: `Teamwork ${workflow.id}: started` }], details: workflow });
+    return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
+  }
+  const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
+  const dirty = result.status === "done" ? [] : await uncommittedWork(result.cwd);
+  return { content: [{ type: "text" as const, text: plain(withDirty(reportOf(result), dirty)) }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
+}
+/** What a workflow takes from the session that starts it, as plain values: a durable tool passes those stored on its project. */
+export type WorkflowEnv = { cwd: string; modelRegistry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">; model: { provider: string; id: string } | undefined; thinkingLevel: ModelThinkingLevel | undefined; settings: ReturnType<typeof workerSettings> };
+type WorkParams = Static<typeof WorkSchema>;
+/** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
+async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: WorkflowEnv, params: WorkParams) {
+  if (params.mode === "single" && params.tasks.length !== 1) throw new Error("Single mode requires exactly one task");
+  if (params.reviewModel && !params.review) throw new Error("reviewModel needs review: true");
+  if (params.reviewThinking && !params.review) throw new Error("reviewThinking needs review: true");
+  const runtime = await open();
+  const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+  const roles = new Map([...Object.entries(state?.roles ?? {}), ...DEFAULT_ROLES]);
+  const session = env.model;
+  if (!session) throw new Error("Select a Pi model before starting a Durable worker");
+  // Checked like a task's model, so a typo or a model without credentials starts nothing.
+  if (params.reviewModel) resolveModel(env.modelRegistry, params.reviewModel);
+  const tasks: Task[] = await Promise.all(params.tasks.map(async (task) => {
+    const role = roles.get(task.role);
+    if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
+    // The task's tools replace the role's; the expanded names are what the worker gets.
+    const tools = (await selectWorkerTools(task.tools ?? role.tools)).map((tool) => tool.name);
+    // Task over role over session, checked here so a model that is missing or has no credentials starts nothing.
+    const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model, task.model));
+    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd), tools, ...(task.owns ? { owns: normalizeOwned(env.cwd, task.owns) } : task.role === "challenger" ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
+  }));
+  if (params.mode === "parallel") {
+    const names = peerNames(tasks), [conflict] = ownershipConflicts(tasks.map((task, index) => ({ name: names[index], owns: task.owns })));
+    if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
+  }
+  const id = crypto.randomUUID().slice(0, 8);
+  const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
+  try {
+    for (const index of worktreeTasks(params.mode, params.worktree, tasks)) {
+      const tree = await createWorktree(env.cwd, "teamwork", `${id}-${index}`, " (pass worktree: false to share the directory)");
+      trees.push(tree);
+      tasks[index].cwd = tree.cwd;
+      tasks[index].branch = tree.branch;
+      tasks[index].instructions += `\n\nYour working directory is an isolated git worktree on branch ${tree.branch}. Commit your changes there; the parent merges them.`;
+    }
+  } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
+  for (const [index, task] of tasks.entries()) {
+    task.scratch = join(task.cwd ?? env.cwd, ".teamwork", "scratch", `${id}-${index + 1}`);
+    // A challenger without owned paths owns none: it writes only to its scratch directory. Any other task without owns is unrestricted.
+    const limit = !task.owns ? "" : task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory; any other edit or write is blocked. ` : "You may edit and write only in your scratch directory; any other edit or write is blocked. ";
+    task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
+  }
+  if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
+  if (params.mode === "parallel" && tasks.length > 1) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
+  const workflow: Workflow = { id, mode: params.mode, cwd: env.cwd, ...(params.async ? { async: true } : {}), ...env.settings, ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
+  return { runtime, workflow, trees };
+}
+
 export default function (pi: ExtensionAPI) {
   (globalThis as Record<symbol, unknown>)[INSTANCE] = instance;
   instance.retired = false;
-  /**
-   * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
-   * as one follow-up message (see `deliverAsync`). The worktrees made for it go when it cannot be stored.
-   */
-  async function launch(runtime: DrivableRuntime, workflow: Workflow, trees: readonly { undo(): Promise<void> }[], signal: AbortSignal | undefined, onUpdate: ((event: any) => void) | undefined) {
-    try {
-      await runtime.harness.commit(async (tx) => {
-        const current = await tx.doc(Workflows);
-        const active = activeTaskSlots(current.workflows);
-        const requested = workflow.mode === "chain" ? 1 : workflow.tasks.length;
-        if (active + requested > MAX_TASKS) throw new Error(`At most ${MAX_TASKS} active teamwork task slots are allowed`);
-        // A follow-up takes a conversation only while nothing else runs or waits to run in it; checked here, in the commit that stores it, so two sends cannot both pass.
-        for (const task of workflow.tasks) {
-          if (task.resume === undefined) continue;
-          const busy = current.jobs.some((job) => job.conversationId === task.resume && job.status === "running") || current.workflows.some((other) => other.status === "running" && other.tasks.some((item) => item.resume === task.resume && (item.status === "pending" || item.status === "running")));
-          if (busy) throw new Error("That worker is still running another message; wait for it, or read it with teamwork_transcript");
-        }
-        current.workflows.push(workflow);
-        if (current.workflows.length > MAX_WORKFLOWS) {
-          const removable = current.workflows.filter(prunable);
-          const dropCount = Math.min(removable.length, current.workflows.length - MAX_WORKFLOWS);
-          if (dropCount > 0) {
-            const dropIds = new Set(removable.slice(0, dropCount).map((item) => item.id));
-            current.workflows = current.workflows.filter((item) => !dropIds.has(item.id));
-            current.jobs = current.jobs.filter((job) => !dropIds.has(job.workflowId));
-          }
-        }
-      }, BACKGROUND_CONTEXT);
-    } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
-    await drive(runtime);
-    if (workflow.async) {
-      // The update names the workflow, as a waiting call's do.
-      onUpdate?.({ content: [{ type: "text", text: `Teamwork ${workflow.id}: started` }], details: workflow });
-      return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
-    }
-    const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
-    const dirty = result.status === "done" ? [] : await uncommittedWork(result.cwd);
-    return { content: [{ type: "text" as const, text: plain(withDirty(reportOf(result), dirty)) }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
-  }
   // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
   // the send and the store sends it again rather than never. One delivery runs at a time, so two never send the same one.
   const deliverAsync = (sessionId: string, runtime: DurableRuntime) => {
@@ -694,49 +745,7 @@ export default function (pi: ExtensionAPI) {
     name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
     promptGuidelines: ["Built-in roles: explorer (read-only exploration with file:line evidence), worker (implements its track), critic (read-only review ending VERDICT: APPROVE or REVISE), challenger (adversarial tests in its scratch directory, never edits the code under test), auditor (re-runs claimed commands, ends VERDICT: PASS or FAIL).", "Use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done. A task may set tools to give a worker exactly what it needs, e.g. add mcp__<server>__* for a whole MCP server.", "Choose teamwork_workflow to hand out one level of independent or chained tasks and get the results back (workers of a parallel workflow can message each other with teamwork_message while they run); for long-lived workers that coordinate on a board use swarm, and for one multi-step change with verification use orchestrator_plan."],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
-      if (params.mode === "single" && params.tasks.length !== 1) throw new Error("Single mode requires exactly one task");
-      if (params.reviewModel && !params.review) throw new Error("reviewModel needs review: true");
-      if (params.reviewThinking && !params.review) throw new Error("reviewThinking needs review: true");
-      const runtime = await openRuntime(ctx);
-      const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
-      const roles = new Map([...Object.entries(state?.roles ?? {}), ...DEFAULT_ROLES]);
-      const session = ctx.model;
-      if (!session) throw new Error("Select a Pi model before starting a Durable worker");
-      // Checked like a task's model, so a typo or a model without credentials starts nothing.
-      if (params.reviewModel) resolveModel(ctx.modelRegistry, params.reviewModel);
-      const tasks: Task[] = await Promise.all(params.tasks.map(async (task) => {
-        const role = roles.get(task.role);
-        if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
-        // The task's tools replace the role's; the expanded names are what the worker gets.
-        const tools = (await selectWorkerTools(task.tools ?? role.tools)).map((tool) => tool.name);
-        // Task over role over session, checked here so a model that is missing or has no credentials starts nothing.
-        const { provider, modelId } = resolveModel(ctx.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model, task.model));
-        return { role: task.role, task: task.task, instructions: withRules(role.instructions, ctx.cwd), tools, ...(task.owns ? { owns: normalizeOwned(ctx.cwd, task.owns) } : task.role === "challenger" ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(ctx.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
-      }));
-      if (params.mode === "parallel") {
-        const names = peerNames(tasks), [conflict] = ownershipConflicts(tasks.map((task, index) => ({ name: names[index], owns: task.owns })));
-        if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
-      }
-      const id = crypto.randomUUID().slice(0, 8);
-      const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
-      try {
-        for (const index of worktreeTasks(params.mode, params.worktree, tasks)) {
-          const tree = await createWorktree(ctx.cwd, "teamwork", `${id}-${index}`, " (pass worktree: false to share the directory)");
-          trees.push(tree);
-          tasks[index].cwd = tree.cwd;
-          tasks[index].branch = tree.branch;
-          tasks[index].instructions += `\n\nYour working directory is an isolated git worktree on branch ${tree.branch}. Commit your changes there; the parent merges them.`;
-        }
-      } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
-      for (const [index, task] of tasks.entries()) {
-        task.scratch = join(task.cwd ?? ctx.cwd, ".teamwork", "scratch", `${id}-${index + 1}`);
-        // A challenger without owned paths owns none: it writes only to its scratch directory. Any other task without owns is unrestricted.
-        const limit = !task.owns ? "" : task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory; any other edit or write is blocked. ` : "You may edit and write only in your scratch directory; any other edit or write is blocked. ";
-        task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
-      }
-      if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
-      if (params.mode === "parallel" && tasks.length > 1) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
-      const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
+      const { runtime, workflow, trees } = await prepareWorkflow(() => openRuntime(ctx), { cwd: ctx.cwd, modelRegistry: ctx.modelRegistry, model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) }, params);
       return await launch(runtime, workflow, trees, signal, onUpdate);
     },
   });
