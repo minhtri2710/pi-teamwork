@@ -142,6 +142,20 @@ test("the checklist paints a header and a line per task, numbers repeated roles,
   assert.equal(brief("See https://example.com/a/b/c.html and the a/b/c.ts"), "See https://example.com/a/b/c.html and the c.ts");
 });
 
+test("the checklist puts a running project's header first with its workflows under it, then the workflows of no project", () => {
+  const now = 1_000_000, task = (role: string) => ({ role, task: `${role} work`, status: "running", startedAt: now - 5_000 }) as any;
+  const workflows = [
+    { id: "plain", mode: "single", status: "running", tasks: [task("explorer")] },
+    { id: "w7", project: "sum-cli", mode: "single", status: "running", startedAt: now - 5_000, tasks: [task("worker")] },
+    { id: "w1", project: "sum-cli", mode: "single", status: "done", tasks: [{ ...task("worker"), status: "done" }] },
+  ] as any;
+  const projects = [{ name: "sum-cli", head: "◆ sum-cli M1/2 · Sum · delegate" }];
+  assert.deepEqual(checklist(workflows, { now, projects }), ["◆ sum-cli M1/2 · Sum · delegate · /teamwork", "  ● w7 · single · 0/1 done · 5s", "    ● worker  5s  worker work", "● plain · single · 0/1 done", "  ● explorer  5s  explorer work"]);
+  // A running project shows while none of its workflows runs, and the cut keeps its count line.
+  assert.deepEqual(checklist([], { now, projects }), ["◆ sum-cli M1/2 · Sum · delegate · /teamwork"]);
+  assert.deepEqual(checklist(workflows, { now, projects, max: 3 }), ["◆ sum-cli M1/2 · Sum · delegate · /teamwork", "  ● w7 · single · 0/1 done · 5s", "  ⋮ 3 more"]);
+});
+
 test("a tool call is summarised by its main argument, not as JSON", () => {
   assert.equal(callSummary("bash", { command: "git push\n--force", timeout: 5 }), "git push --force");
   assert.equal(callSummary("read", { path: "/a/b.ts", offset: 3 }), "/a/b.ts");

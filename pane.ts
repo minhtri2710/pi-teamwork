@@ -9,6 +9,8 @@ export type DetailLine = { kind: DetailKind; text: string; dim?: string };
 /** The detail as the model reads it: the lines, one per row, without colour. */
 export const plainDetail = (lines: readonly DetailLine[]) => lines.map((line) => line.text + (line.dim ? `  ${line.dim}` : "")).join("\n");
 
+/** The id prefix of a project's row: `project:<name>`. Its stop stops the project, not one workflow. */
+export const PROJECT_ROW = "project:";
 export type PaneWorkflow = Omit<PaneRow, "label"> & { title: string; /** The row's status mark; a parked call shows `!` instead. */ mark: string; /** Shown dim on the rule above the detail. */ cwd: string };
 export type PaneSource = {
   load(): Promise<PaneWorkflow[]>;
@@ -18,13 +20,17 @@ export type PaneSource = {
   detail(workflowId: string): Promise<DetailLine[]>;
   /** Absent without pi-guards: the pane then only shows parked calls. */
   decide?(taskId: number, allow: boolean): Promise<string>;
-  cancel(workflowId: string): Promise<void>;
+  /** Cancels a workflow, or stops the project of a `project:<name>` row. */
+  cancel(id: string): Promise<void>;
 };
 
 const COLORS: Record<DetailKind, string> = { header: "accent", error: "error", running: "accent", done: "success", failed: "error", aborted: "muted", pending: "muted", approval: "warning", detail: "dim", warning: "warning", section: "muted" };
 const RULE_CWD = 40;
 
-/** An overlay listing teamwork workflows: the shared approval pane, with workflows as its rows. */
+/**
+ * An overlay listing teamwork projects and workflows: the shared approval pane, with both as its rows. The shared pane has
+ * one stop label for every row, so it stays `cancel`; the confirm and acting texts say what x does to the selected row.
+ */
 export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
   // The shared pane keeps a detail as text; the lines with their kinds are kept here, for the body to paint.
   const detailOf = new Map<string, DetailLine[]>();
@@ -39,8 +45,13 @@ export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
     subscribe: source.subscribe,
     ...(source.decide ? { decide: source.decide } : {}),
     detail: { name: "detail", intervalMs: 5_000, wanted: () => true, load: async (id) => { const lines = await source.detail(id); detailOf.set(id, lines); return lines.map((line) => line.text); } },
-    stop: { label: "cancel", confirm: (row) => `Cancel workflow ${row.id} and stop its workers? y/n`, acting: (row) => `Cancelling ${row.id}`, run: (id) => source.cancel(id) },
-    title: (_view, rows, waiting) => `Teamwork · ${rows.filter((row) => row.active).length} running · ${rows.length} total${waiting ? ` · ${waiting} awaiting approval` : ""}`,
+    stop: {
+      label: "cancel",
+      confirm: (row) => row.id.startsWith(PROJECT_ROW) ? `Stop project ${row.id.slice(PROJECT_ROW.length)} and its workers? y/n` : `Cancel workflow ${row.id} and stop its workers? y/n`,
+      acting: (row) => row.id.startsWith(PROJECT_ROW) ? `Stopping project ${row.id.slice(PROJECT_ROW.length)}` : `Cancelling ${row.id}`,
+      run: (id) => source.cancel(id),
+    },
+    title: (_view, rows, waiting) => { const projects = rows.filter((row) => row.id.startsWith(PROJECT_ROW)).length; return `Teamwork · ${rows.filter((row) => row.active).length} running · ${rows.length} total${projects ? ` · ${projects} project${projects === 1 ? "" : "s"}, ${rows.length - projects} workflow${rows.length - projects === 1 ? "" : "s"}` : ""}${waiting ? ` · ${waiting} awaiting approval` : ""}`; },
     rule: (current) => { const cwd = replaceControlCharacters(current?.cwd ?? ""); return cwd.length > RULE_CWD ? `…${cwd.slice(-(RULE_CWD - 1))}` : cwd; },
     body: ({ current, detail, theme }) => {
       if (!current) return [theme.fg("dim", "No teamwork workflows.")];

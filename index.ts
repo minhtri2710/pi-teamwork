@@ -24,7 +24,8 @@ import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRu
 import { assistantText, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
-import { openTeamworkPane, plainDetail, type DetailLine, type PaneWorkflow } from "./pane.ts";
+import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
+import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit } from "./ownership.ts";
 import { integrityMode, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
@@ -347,11 +348,12 @@ function checklistLines(state: Readonly<WorkflowsState> | undefined, now: number
     const job = running.find((item) => item.workflowId === workflowId && item.taskIndex === index);
     return job ? parked.get(job.conversationId)?.[0]?.command : undefined;
   };
-  return checklist(state.workflows, { now, paint: (kind, text) => paint(kind, replaceControlCharacters(text)), approval: command });
+  const projects = (state.projects ?? []).filter((project) => project.status === "running").map((project) => ({ name: project.name, head: projectHead(project, state.workflows) }));
+  return checklist(state.workflows, { now, paint: (kind, text) => paint(kind, replaceControlCharacters(text)), approval: command, projects });
 }
-/** Installs, redraws or removes the checklist above the editor: it shows while a workflow runs, and for a failed session start. */
+/** Installs, redraws or removes the checklist above the editor: it shows while a project or a workflow runs, and for a failed session start. */
 function syncWidget(s: SessionUiState, ui: Ui) {
-  const active = s.state?.workflows.some((workflow) => workflow.status === "running" || workflow.status === "cancelling") === true;
+  const active = s.state?.workflows.some((workflow) => workflow.status === "running" || workflow.status === "cancelling") === true || s.state?.projects?.some((project) => project.status === "running") === true;
   if (!active && !s.startError) { if (s.widgetShown) { s.widgetShown = false; s.widget = undefined; ui.setWidget(WIDGET_KEY, undefined); } return; }
   if (s.widgetShown) { s.widget?.sync(); return; }
   s.widgetShown = true;
@@ -478,16 +480,19 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
   return lines.map((line) => ({ ...line, text: replaceControlCharacters(line.text), ...(line.dim ? { dim: replaceControlCharacters(line.dim) } : {}) }));
 }
 
-/** Every workflow asked for, or the active ones, else the latest; then, unless one workflow was asked for, a line per project. */
+const RECENT_PROJECTS = 10;
+/** The latest ten projects and any older one still running, newest first. */
+const recentProjects = (state: Readonly<WorkflowsState>) => [...state.projects ?? []].reverse().filter((project, index) => project.status === "running" || index < RECENT_PROJECTS);
+/** Unless one workflow was asked for, each recent project by its milestones; then every workflow asked for, or the active ones, else the latest. */
 export async function workflowStatus(runtime: DurableRuntime, id?: string) {
-  const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
-  const projects = id ? [] : (state?.projects ?? []).map((project) => `project ${project.name} · ${projectProgress(project)} · ${project.mode} · ${requirementCount(project)}`);
-  if (!state?.workflows.length) return projects.length ? readable(projects.join("\n")) : "No teamwork workflows.";
+  const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT), now = Date.now();
+  const projects = id || !state ? [] : recentProjects(state).map((project) => plainDetail(projectLines(project, state.workflows, now)));
+  if (!state?.workflows.length) return projects.length ? projects.join("\n\n") : "No teamwork workflows.";
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
   const parked = parkedByConversation();
-  return [...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked))))), ...(projects.length ? [readable(projects.join("\n"))] : [])].join("\n\n");
+  return [...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n");
 }
 
 /** Text whose lines a person reads: each line's control characters go, the line breaks stay. */
@@ -536,8 +541,9 @@ ${goal}
 3. When the user asks for changes, ask what to change, then propose again. Stop once the project is approved or left as a draft.`;
 
 const PANE_WORKFLOWS = 10;
-/** The pane's view, newest first: the latest ten workflows, and any older one still active. */
-function paneSource(runtime: DurableRuntime) {
+const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };
+/** The pane's view, newest first: the recent projects, then the latest ten workflows and any older one still active. A project row stops the project; its workflows keep their own rows. */
+function paneSource(runtime: DrivableRuntime) {
   const host = guards();
   return {
     async load(): Promise<PaneWorkflow[]> {
@@ -546,14 +552,15 @@ function paneSource(runtime: DurableRuntime) {
       const parked = parkedByConversation();
       const isActive = (workflow: Readonly<Workflow>) => workflow.status === "running" || workflow.status === "cancelling";
       const shown = [...state.workflows].reverse().filter((workflow, index) => isActive(workflow) || index < PANE_WORKFLOWS);
-      return shown.map((workflow) => ({
+      const projects = recentProjects(state).map((project): PaneWorkflow => ({ id: PROJECT_ROW + project.name, active: project.status === "running", mark: PROJECT_MARK[project.status], title: `◆ ${project.name} ${projectProgress(project)}`, cwd: project.cwd, parked: [] }));
+      return [...projects, ...shown.map((workflow) => ({
         id: workflow.id,
         active: isActive(workflow),
         mark: workflow.status === "done" ? MARK.done : workflow.status === "failed" ? MARK.failed : workflow.status === "cancelled" ? MARK.aborted : MARK.running,
         title: [`${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`, rolesSummary(workflow.tasks), ...(workflow.startedAt === undefined ? [] : [formatElapsed((isActive(workflow) ? Date.now() : Math.max(workflow.startedAt, ...workflow.tasks.map((task) => task.endedAt ?? 0))) - workflow.startedAt)])].join(" · "),
         cwd: workflow.cwd,
         parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
-      }));
+      }))];
     },
     subscribe: (listener: () => void) => {
       // Workflow records and parked calls are both pushed: the document watch and the guards' task-graph listener.
@@ -570,13 +577,20 @@ function paneSource(runtime: DurableRuntime) {
       return () => { stopped = true; unsubscribe(); release(); void watch?.stop(); };
     },
     // Only the selected workflow reads worker transcripts and git, so a refresh stays cheap with many workflows.
-    async detail(workflowId: string): Promise<DetailLine[]> {
+    async detail(id: string): Promise<DetailLine[]> {
       const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
-      const workflow = state?.workflows.find((item) => item.id === workflowId);
-      return workflow ? await describeWorkflow(runtime, workflow, state!, parkedByConversation()) : [];
+      if (!state) return [];
+      if (id.startsWith(PROJECT_ROW)) {
+        const project = state.projects?.find((item) => item.name === id.slice(PROJECT_ROW.length));
+        if (!project) return [];
+        const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined;
+        return [...projectLines(project, state.workflows, Date.now()), ...(workflow ? [{ kind: "section" as const, text: "Current workflow:" }, ...await describeWorkflow(runtime, workflow, state, parkedByConversation())] : [])];
+      }
+      const workflow = state.workflows.find((item) => item.id === id);
+      return workflow ? await describeWorkflow(runtime, workflow, state, parkedByConversation()) : [];
     },
     ...(host ? { decide: (taskId: number, allow: boolean) => host.decide("teamwork", taskId, allow) } : {}),
-    cancel: (workflowId: string) => cancelWorkflows(runtime, new Set([workflowId])),
+    cancel: async (id: string) => { if (id.startsWith(PROJECT_ROW)) await runtime.projects!.stop(runtime, id.slice(PROJECT_ROW.length)); else await cancelWorkflows(runtime, new Set([id])); },
   };
 }
 

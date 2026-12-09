@@ -894,7 +894,7 @@ test("without UI a proposal stays a draft until /teamwork approve, and an approv
     await session.commands.teamwork.handler("projects", session.ctx);
     assert.equal(session.notes.at(-1), `sum-cli · approved · demo · 2 requirements · ${project.requestPath}`);
     await session.commands.teamwork.handler("status", session.ctx);
-    assert.equal(session.notes.at(-1), "project sum-cli · approved · demo · 2 requirements");
+    assert.equal(session.notes.at(-1), `◆ sum-cli · approved · demo\n○ no plan yet\n  ${project.requestPath}\n  ${project.requestPath.replace(/request\.md$/, "plan.md")}\n  ${project.requestPath.replace(/request\.md$/, "progress.md")}`);
     await assert.rejects(session.propose(), /already approved/);
     await session.commands.teamwork.handler("approve nothere", session.ctx);
     assert.match(session.notes.at(-1)!, /Unknown teamwork project nothere/);
@@ -1139,7 +1139,14 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
     assert.match(results[0], /Workflow \w+ of this project still runs; wait for its report/);
     assert.equal((await session.project()).milestones![0].status, "running");
     await session.commands.teamwork.handler("status", session.ctx);
-    assert.match(session.notes.at(-1)!, /project sum-cli · M1\/2 · running · demo · 2 requirements/);
+    assert.match(session.notes.at(-1)!, /^◆ sum-cli · M1\/2 · running · demo · \d+s\n● M1 Sum\n {3}● workflow \w+ · delegate\n○ M2 Errors\n/);
+    // The real pane source: the project row comes first, its detail is the milestone view and the current workflow; n keeps it running.
+    const shown = await inPane(session, async (pane) => { const screen = pane.render(120).join("\n"); pane.handleInput("x"); const asked = pane.render(120).join("\n"); pane.handleInput("n"); return [screen, asked]; });
+    assert.match(shown[0], /Teamwork · 2 running · 2 total · 1 project, 1 workflow/);
+    assert.match(shown[0], /● ◆ sum-cli M1\/2 · running[\s\S]*● \w+ single 0\/1 · worker/, "the project row first, its workflow still a row of its own");
+    assert.match(shown[0], /● M1 Sum[\s\S]*Current workflow:[\s\S]*Workflow \w+ · single · running/);
+    assert.match(shown[1], /Stop project sum-cli and its workers\? y\/n/);
+    assert.equal((await session.project()).status, "running");
     await session.commands.teamwork.handler("stop sum-cli", session.ctx);
     assert.match(session.notes.at(-1)!, /Stopped teamwork project sum-cli; its artifacts stay, progress in .*progress\.md/);
     const state = await session.state(), workflow = state.workflows.find((item) => item.project === "sum-cli")!;
@@ -1155,6 +1162,41 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
   } finally { await session.close(); }
 });
 
+
+/** Opens /teamwork's pane on the session's real pane source, once its project row shows its current workflow, and runs `act` on it. */
+async function inPane<T>(session: Awaited<ReturnType<typeof runnerSession>>, act: (pane: any) => Promise<T>): Promise<T> {
+  const { KeybindingsManager, TUI_KEYBINDINGS } = await import("@earendil-works/pi-tui");
+  const { initTheme } = await import("@earendil-works/pi-coding-agent");
+  initTheme();
+  let result!: T;
+  const ctx = { ...session.ctx, mode: "tui", ui: { ...session.ctx.ui, custom: async (factory: Function) => {
+    const pane = factory({ terminal: { rows: 60 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+    try {
+      await session.until("the project's detail", async () => /Current workflow:/.test(pane.render(120).join("\n")));
+      result = await act(pane);
+    } finally { pane.dispose(); }
+  } } };
+  await session.commands.teamwork.handler("", ctx);
+  return result;
+}
+
+test("the pane's x then y on a project row stops the project and cancels its workflow", async () => {
+  const session = await runnerSession(async (context: any) => {
+    const last = context.messages.at(-1), text = lastText(context);
+    if (!isOrchestrator(context)) return last.role === "user" ? await turn("bash", { command: "sleep 30" }) : await turn("worker stopped");
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js" }] });
+    return await turn("waiting for the report");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the worker", async () => (await session.state()).jobs.some((job) => job.status === "running"));
+    await inPane(session, async (pane) => { pane.handleInput("x"); pane.handleInput("y"); await session.until("the stop", async () => (await session.project()).status === "stopped"); });
+    const state = await session.state();
+    assert.equal(state.workflows.find((item) => item.project === "sum-cli")!.status, "cancelled");
+    assert.ok(state.jobs.every((job) => job.status !== "running"), "the worker was aborted");
+  } finally { await session.close(); }
+});
 
 test("an orchestrator run that fails fails the project with the reason, and the session hears of it", async () => {
   const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
