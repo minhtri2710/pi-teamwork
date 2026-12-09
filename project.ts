@@ -1,0 +1,87 @@
+/**
+ * A teamwork project as scoping leaves it: the brief the user approves, the integrity mode its ruled-out shortcuts set,
+ * and the request.md both render to. Pure, so later gates can judge work against the same rule text.
+ */
+export type IntegrityMode = "development" | "demo" | "benchmark";
+/** Shortcuts a project can rule out: prebuilt libraries or frameworks, copying core logic from open source, delegating core work to external tools, reading test source to reverse-engineer expected behavior. */
+export const SHORTCUTS = ["libraries", "open-source-core", "external-tools", "read-tests"] as const;
+export type Shortcut = (typeof SHORTCUTS)[number];
+export const SHORTCUT_TEXT: Record<Shortcut, string> = {
+  "libraries": "prebuilt libraries or frameworks",
+  "open-source-core": "copying core logic from open source",
+  "external-tools": "delegating core work to external tools",
+  "read-tests": "reading test source to reverse-engineer expected behavior",
+};
+
+/** Benchmark when libraries are ruled out (from scratch, standard library only), demo when any other shortcut is, else development. */
+export function integrityMode(ruledOut: readonly Shortcut[]): IntegrityMode {
+  return ruledOut.includes("libraries") ? "benchmark" : ruledOut.length ? "demo" : "development";
+}
+
+const FABRICATION = "fabricated output (results, logs or test outcomes the work did not produce) and facade implementations (code that looks complete but stubs, hardcodes or special-cases its way past the checks)";
+/** The rule each mode holds work to, one paragraph each, for the request and the later gates. */
+export const MODE_RULES: Record<IntegrityMode, string> = {
+  development: `Development: flag only ${FABRICATION}. Libraries, open-source code, external tools and reading the test source are all allowed.`,
+  demo: `Demo: flag ${FABRICATION}. In addition, the core logic is written for this project: no copying core logic from open source, no delegating core work to external tools, and no reading test source to reverse-engineer expected behavior. Prebuilt libraries and frameworks are allowed.`,
+  benchmark: `Benchmark: flag ${FABRICATION}. In addition, no copying core logic from open source, no delegating core work to external tools, and no reading test source to reverse-engineer expected behavior; and the implementation is fully independent, written from scratch with the language's standard library only, with no prebuilt libraries or frameworks.`,
+};
+
+export type Purpose = "demo" | "production" | "eval" | "exploration";
+export const PURPOSES: readonly Purpose[] = ["demo", "production", "eval", "exploration"];
+export type VerifyKind = "tests" | "benchmark" | "rubric";
+export const VERIFY_KINDS: readonly VerifyKind[] = ["tests", "benchmark", "rubric"];
+export type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
+export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
+
+export const NAME = /^[a-z0-9-]{1,48}$/;
+const MAX_ITEMS = 20;
+const blank = (value: unknown) => typeof value !== "string" || !value.trim();
+
+/** Every problem with a brief, empty when it is valid: a slug name, non-empty text, 1-20 requirements with unique ids R1.. and 1-20 acceptance criteria, known purpose, check kinds and shortcuts. */
+export function validateBrief(brief: ProjectBrief): string[] {
+  const errors: string[] = [];
+  if (typeof brief.name !== "string" || !NAME.test(brief.name)) errors.push(`name must be 1-48 characters of a-z, 0-9 and -, got ${JSON.stringify(brief.name)}`);
+  for (const key of ["objective", "audience"] as const) if (blank(brief[key])) errors.push(`${key} must not be empty`);
+  if (!PURPOSES.includes(brief.purpose)) errors.push(`purpose must be one of ${PURPOSES.join(", ")}`);
+  const requirements = Array.isArray(brief.requirements) ? brief.requirements : [];
+  if (requirements.length < 1 || requirements.length > MAX_ITEMS) errors.push(`requirements must hold 1-${MAX_ITEMS} items, got ${requirements.length}`);
+  const ids = new Set<string>();
+  requirements.forEach((requirement, index) => {
+    const at = `requirement ${index + 1}`;
+    if (typeof requirement?.id !== "string" || !/^R[1-9]\d*$/.test(requirement.id)) errors.push(`${at}: id must be R1, R2, ..., got ${JSON.stringify(requirement?.id)}`);
+    else if (ids.has(requirement.id)) errors.push(`${at}: duplicate id ${requirement.id}`);
+    else ids.add(requirement.id);
+    if (blank(requirement?.text)) errors.push(`${at}: text must not be empty`);
+    if (!VERIFY_KINDS.includes(requirement?.verify?.kind)) errors.push(`${at}: verify.kind must be one of ${VERIFY_KINDS.join(", ")}`);
+    if (blank(requirement?.verify?.detail)) errors.push(`${at}: verify.detail must not be empty`);
+  });
+  const acceptance = Array.isArray(brief.acceptance) ? brief.acceptance : [];
+  if (acceptance.length < 1 || acceptance.length > MAX_ITEMS) errors.push(`acceptance must hold 1-${MAX_ITEMS} items, got ${acceptance.length}`);
+  acceptance.forEach((item, index) => { if (blank(item)) errors.push(`acceptance ${index + 1} must not be empty`); });
+  const ruledOut = Array.isArray(brief.ruledOut) ? brief.ruledOut : [];
+  for (const shortcut of ruledOut) if (!SHORTCUTS.includes(shortcut)) errors.push(`ruledOut: unknown shortcut ${JSON.stringify(shortcut)}, expected one of ${SHORTCUTS.join(", ")}`);
+  if (new Set(ruledOut).size !== ruledOut.length) errors.push("ruledOut must not repeat a shortcut");
+  return errors;
+}
+
+/** One line of a table cell: pipes escaped, line breaks folded. */
+const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+
+/** request.md: what the user approves and later phases are held to. */
+export function requestMarkdown(brief: ProjectBrief, mode: IntegrityMode): string {
+  return [
+    `# ${brief.name}`, "",
+    `**Objective:** ${brief.objective.trim()}`, "",
+    `**Purpose:** ${brief.purpose}`, "",
+    `**Audience:** ${brief.audience.trim()}`, "",
+    "## Requirements", "",
+    "| ID | Requirement | Check | How |", "| --- | --- | --- | --- |",
+    ...brief.requirements.map((requirement) => `| ${requirement.id} | ${cell(requirement.text)} | ${requirement.verify.kind} | ${cell(requirement.verify.detail)} |`), "",
+    "## Acceptance criteria", "",
+    ...brief.acceptance.map((item) => `- [ ] ${cell(item)}`), "",
+    `## Integrity mode: ${mode}`, "",
+    MODE_RULES[mode], "",
+    "## Ruled-out shortcuts", "",
+    ...(brief.ruledOut.length ? brief.ruledOut.map((shortcut) => `- ${shortcut}: ${SHORTCUT_TEXT[shortcut]}`) : ["- none"]), "",
+  ].join("\n");
+}
