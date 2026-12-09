@@ -1,7 +1,7 @@
 {
   "name": "pi-teamwork",
   "version": "1.0.0",
-  "description": "Durable one-level Pi task delegation and staged workflows.",
+  "description": "Project scoping, durable one-level Pi task delegation and staged workflows.",
   "type": "module",
   "keywords": [
     "pi-package"

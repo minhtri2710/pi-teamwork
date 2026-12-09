@@ -836,3 +836,96 @@ test("a worker of a parallel workflow messages a running peer; an unknown peer, 
   await assert.rejects(message(one.conversationId, { action: "post", to: "scout-2", text: "x" }), /Only a running worker/, "a finished worker cannot post");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
+
+/** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` as the UI answers it (no UI when omitted). */
+async function projectSession(select?: (title: string, options: string[]) => Promise<string | undefined>) {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const repo = await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
+  execFileSync("git", ["init", "-q", repo]);
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [];
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
+  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
+  const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
+  const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
+  const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
+  return { repo, tools, commands, sent, notes, titles, ctx, propose, projects, close };
+}
+
+test("propose writes request.md and a scratch directory, and excludes .teamwork/ from git once across two proposals", async () => {
+  const { readFile, stat } = await import("node:fs/promises");
+  const { execFileSync } = await import("node:child_process");
+  const session = await projectSession();
+  try {
+    const first = await session.propose();
+    const request = await readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "request.md"), "utf8");
+    assert.equal(first.details.requestPath, agentJoin(session.repo, ".teamwork", "sum-cli", "request.md"));
+    assert.match(request, /^\| R1 \| sums integers \| tests \| node --test \|$/m);
+    assert.match(request, /^## Integrity mode: demo$/m);
+    assert.ok((await stat(agentJoin(session.repo, ".teamwork", "sum-cli", "scratch"))).isDirectory());
+    await session.propose({ objective: "Print the sum, revised" });
+    const exclude = await readFile(agentJoin(session.repo, ".git", "info", "exclude"), "utf8");
+    assert.equal(exclude.split("\n").filter((line) => line === ".teamwork/").length, 1);
+    assert.equal(execFileSync("git", ["-C", session.repo, "status", "--porcelain"], { encoding: "utf8" }), "", "git does not see .teamwork/");
+    const stored = await session.projects();
+    assert.deepEqual(stored.map((project) => [project.name, project.status, project.mode, project.brief.objective]), [["sum-cli", "draft", "demo", "Print the sum, revised"]], "the second proposal replaced the draft");
+    await assert.rejects(session.propose({ requirements: [{ id: "R1", text: "a", verify: { kind: "tests", detail: "t" } }, { id: "R1", text: "b", verify: { kind: "tests", detail: "t" } }] }), /duplicate id R1/);
+  } finally { await session.close(); }
+});
+
+test("without UI a proposal stays a draft until /teamwork approve, and an approved name is not proposed again", async () => {
+  const session = await projectSession();
+  try {
+    const result = await session.propose();
+    assert.equal(result.details.status, "draft");
+    assert.match(result.content[0].text, /\/teamwork approve sum-cli/);
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    const [project] = await session.projects();
+    assert.equal(project.status, "approved");
+    assert.equal(typeof project.approvedAt, "number");
+    assert.match(session.notes.at(-1)!, new RegExp(`Approved teamwork project sum-cli: ${project.requestPath}`));
+    await session.commands.teamwork.handler("projects", session.ctx);
+    assert.equal(session.notes.at(-1), `sum-cli · approved · demo · 2 requirements · ${project.requestPath}`);
+    await session.commands.teamwork.handler("status", session.ctx);
+    assert.equal(session.notes.at(-1), "project sum-cli · approved · demo · 2 requirements");
+    await assert.rejects(session.propose(), /already approved/);
+    await session.commands.teamwork.handler("approve nothere", session.ctx);
+    assert.match(session.notes.at(-1)!, /Unknown teamwork project nothere/);
+  } finally { await session.close(); }
+});
+
+test("with UI the request is shown for approval: Approve approves it, Revise or a dismissal keeps it a draft", async () => {
+  const answers: (string | undefined)[] = ["Revise", undefined, "Approve"];
+  const session = await projectSession(async () => answers.shift());
+  try {
+    for (const expected of ["draft", "draft"]) {
+      const result = await session.propose();
+      assert.equal(result.details.status, expected);
+      assert.match(result.content[0].text, /Ask the user what to change, then propose it again/);
+      assert.equal((await session.projects())[0].status, "draft");
+    }
+    assert.equal((await session.propose()).details.status, "approved");
+    assert.equal((await session.projects())[0].status, "approved");
+    const title = session.titles.at(-1)!;
+    assert.match(title, /^Approve teamwork project sum-cli\?\n/);
+    assert.match(title, /^\| R2 \| rejects non-integers with exit 2 \| tests \| node --test \|$/m, "the whole request, line by line");
+  } finally { await session.close(); }
+});
+
+test("/teamwork <goal> asks for the scoping interview and a proposal, not delegation", async () => {
+  const session = await projectSession();
+  try {
+    await session.commands.teamwork.handler("Build a tiny CLI that sums its arguments", session.ctx);
+    assert.equal(session.sent.length, 1);
+    const { content, options } = session.sent[0];
+    assert.deepEqual(options, { deliverAs: "followUp" });
+    assert.match(content, /Build a tiny CLI that sums its arguments/);
+    for (const topic of [/demo, production, eval or exploration/, /audience/, /test suite, a benchmark or metric script, or a rubric an independent agent judges/, /acceptance criteria/, /libraries \(.*open-source-core \(.*external-tools \(.*read-tests \(/, /Specify what, not how/, /teamwork_project/, /do not start implementing/]) assert.match(content, topic);
+    assert.doesNotMatch(content, /teamwork_workflow/);
+    assert.deepEqual(session.commands.teamwork.getArgumentCompletions("pro").map((item: { value: string }) => item.value).slice(0, 1), ["projects"]);
+    assert.ok(session.commands.teamwork.getArgumentCompletions("").some((item: { value: string }) => item.value === "approve"));
+  } finally { await session.close(); }
+});
