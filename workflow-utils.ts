@@ -40,13 +40,14 @@ export const writesFiles = (tools: readonly string[]) => tools.includes("edit") 
 
 /**
  * Which tasks get a worktree: only in parallel mode, and only those that can change files. `true` isolates every such
- * task, `false` none; by default they are isolated when two or more can write, as one alone has nothing to overwrite.
+ * task, `false` none; by default they are isolated when two or more can write, as one alone has nothing to overwrite,
+ * unless every one of them has `owns`: disjoint owned paths already keep their writes apart.
  * shortcut: `bash` is not counted although it can write; the default worker has edit and write, so it is covered.
  */
-export function worktreeTasks(mode: "single" | "parallel" | "chain", worktree: boolean | undefined, tasks: readonly { tools: readonly string[] }[]): number[] {
+export function worktreeTasks(mode: "single" | "parallel" | "chain", worktree: boolean | undefined, tasks: readonly { tools: readonly string[]; owns?: readonly string[] }[]): number[] {
   if (mode !== "parallel" || worktree === false) return [];
   const writers = tasks.flatMap((task, index) => writesFiles(task.tools) ? [index] : []);
-  return worktree === true || writers.length > 1 ? writers : [];
+  return worktree === true || writers.length > 1 && writers.some((index) => !tasks[index].owns) ? writers : [];
 }
 
 /** The names of a parallel workflow's tasks, as peers address them: the role and the task's place. */

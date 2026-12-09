@@ -13,12 +13,15 @@ import { join as agentJoin } from "node:path";
 const AGENT_DIR = mkAgentDir(agentJoin(agentTmp(), "agent-dir-"));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 process.once("exit", () => rmAgentDir(AGENT_DIR, { recursive: true, force: true }));
+// Workers make scratch directories under their cwd: a default session works in a temporary one, not in this repository.
+const WORK_DIR = mkAgentDir(agentJoin(agentTmp(), "teamwork-cwd-"));
+process.once("exit", () => rmAgentDir(WORK_DIR, { recursive: true, force: true }));
 
 const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
 function context(sessionId: string) {
   return {
-    cwd: process.cwd(),
+    cwd: WORK_DIR,
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" },
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" },
   } as any;
@@ -515,11 +518,11 @@ test("the guards are told that gate feedback and peer posts are not the user's i
   }
 });
 
-async function fauxSession() {
+async function fauxSession(settings: object = {}) {
   const { default: teamwork, Workflows } = await import("./index.ts");
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
-  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
   const faux = fauxProvider(), model = faux.getModel();
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
@@ -928,4 +931,92 @@ test("/teamwork <goal> asks for the scoping interview and a proposal, not delega
     assert.deepEqual(session.commands.teamwork.getArgumentCompletions("pro").map((item: { value: string }) => item.value).slice(0, 1), ["projects"]);
     assert.ok(session.commands.teamwork.getArgumentCompletions("").some((item: { value: string }) => item.value === "approve"));
   } finally { await session.close(); }
+});
+
+/** A fresh repository with a.txt and b.txt committed, for ownership runs. */
+async function ownedRepo() {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, writeFileSync } = await import("node:fs");
+  const repo = realpathSync(mkdtempSync(agentJoin(agentTmp(), "teamwork-owns-")));
+  execFileSync("git", ["init", "-q", repo]);
+  writeFileSync(agentJoin(repo, "a.txt"), "a\n");
+  writeFileSync(agentJoin(repo, "b.txt"), "b\n");
+  execFileSync("git", ["-C", repo, "add", "."]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "chore: init"]);
+  return repo;
+}
+
+test("overlapping owns refuse a parallel workflow before anything starts, naming both tasks and paths", async () => {
+  const { tools, ctx, workflows } = await fauxSession();
+  const run = (tasks: object[]) => tools.teamwork_workflow.execute("id", { mode: "parallel", tasks }, undefined, undefined, ctx);
+  await assert.rejects(run([{ role: "worker", task: "a", owns: ["src/"] }, { role: "worker", task: "b", owns: ["src/a.ts"] }]), /Tasks worker-1 and worker-2 own overlapping paths: src\/ and src\/a\.ts/);
+  await assert.rejects(run([{ role: "worker", task: "a", owns: ["../x"] }]), /owns must name a file or directory inside/);
+  assert.equal((await workflows())?.workflows.length ?? 0, 0, "nothing was stored");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("writers that all own disjoint paths share the directory without worktrees, and each gets a scratch directory", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const { existsSync: exists, readFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  faux.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "parallel", tasks: [{ role: "worker", task: "a", owns: ["a.txt"] }, { role: "worker", task: "b", owns: ["b.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  const workflow = (await workflows()).workflows.find((item) => item.id === result.details.workflowId)!;
+  assert.deepEqual(workflow.tasks.map((task) => [task.cwd, task.branch]), [[undefined, undefined], [undefined, undefined]]);
+  assert.equal(exists(`${repo}.teamwork-worktrees`), false);
+  for (const [index, task] of workflow.tasks.entries()) {
+    assert.equal(task.scratch, agentJoin(repo, ".teamwork", "scratch", `${workflow.id}-${index + 1}`));
+    assert.ok(exists(task.scratch!), "the scratch directory exists");
+    assert.match(task.instructions, new RegExp(`Your scratch directory is ${task.scratch}`));
+  }
+  assert.match(readFileSync(agentJoin(repo, ".git", "info", "exclude"), "utf8"), /^\.teamwork\/$/m);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a worker with owns is blocked writing outside them, also from a code-mode script, and writes inside them", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession({ defaultTools: ["codemode"] });
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { readFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  const call = (name: string, args: object) => fauxAssistantMessage([fauxToolCall(name, args as any)], { stopReason: "toolUse" });
+  const results: string[] = [];
+  const seen = (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); };
+  faux.setResponses([
+    call("write", { path: "b.txt", content: "X\n" }),
+    (context: any) => { seen(context); return call("codemode", { code: "await tools.write({ path: 'b.txt', content: 'Y' });" }); },
+    (context: any) => { seen(context); return call("write", { path: "a.txt", content: "a\nA1\n" }); },
+    (context: any) => { seen(context); return fauxAssistantMessage("done"); },
+  ] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", owns: ["a.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.match(results[0], /Blocked by teamwork ownership: b\.txt is outside the paths this task owns \(a\.txt\)/);
+  assert.match(results[1], /Blocked by teamwork ownership: b\.txt/, "a nested call runs the same hook");
+  assert.match(results[2], /Successfully wrote to a\.txt/);
+  assert.equal(readFileSync(agentJoin(repo, "b.txt"), "utf8"), "b\n");
+  assert.equal(readFileSync(agentJoin(repo, "a.txt"), "utf8"), "a\nA1\n");
+  const job = /job (\w+)/.exec(result.content[0].text)![1];
+  assert.match((await tools.teamwork_transcript.execute("id", { jobId: job }, undefined, undefined, ctx)).content[0].text, /Blocked by teamwork ownership/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("a challenger writes only to its scratch directory", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { readFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  const results: string[] = [];
+  let scratch = "";
+  faux.setResponses([
+    async () => { scratch = (await workflows()).workflows.at(-1)!.tasks[0].scratch!; return fauxAssistantMessage([fauxToolCall("write", { path: "a.txt", content: "X" })], { stopReason: "toolUse" }); },
+    (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); return fauxAssistantMessage([fauxToolCall("write", { path: agentJoin(scratch, "edge.test.ts"), content: "x" })], { stopReason: "toolUse" }); },
+    (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); return fauxAssistantMessage("done"); },
+  ] as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "challenger", task: "t" }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  assert.match(results[0], /Blocked by teamwork ownership: a\.txt is outside its scratch directory/);
+  assert.match(results[1], /Successfully wrote to/);
+  assert.equal(readFileSync(agentJoin(repo, "a.txt"), "utf8"), "a\n");
+  assert.equal(readFileSync(agentJoin(scratch, "edge.test.ts"), "utf8"), "x");
+  await closeDurableRuntime(ctx, "pi-teamwork");
 });

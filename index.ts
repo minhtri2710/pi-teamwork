@@ -26,13 +26,14 @@ import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, plainDetail, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
+import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit } from "./ownership.ts";
 import { integrityMode, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type IntegrityMode, type ProjectBrief } from "./project.ts";
 
 const MAX_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
-type Task = { role: string; task: string; instructions: string; tools: string[]; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string };
+type Task = { role: string; task: string; instructions: string; tools: string[]; owns?: string[]; scratch?: string; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string };
 export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
 type Workflow = { messages?: PeerMessage[]; id: string; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
 type Role = { instructions: string; tools: string[]; model?: string; thinking?: ModelThinkingLevel };
@@ -64,7 +65,7 @@ const ProjectSchema = Type.Object({
   acceptance: Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 20, description: "Testable acceptance criteria" }),
   ruledOut: Type.Array(literals(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
 });
-const WorkSchema = Type.Object({ mode: Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]), review: Type.Optional(Type.Boolean({ description: "A reviewer conversation checks each answer and may send the worker back, at most twice." })), testCommand: Type.Optional(Type.String({ maxLength: 500, description: "Shell command run after a worker edits files; a failure sends the worker back, at most twice." })), reviewModel: Type.Optional(Type.String({ description: "review only: provider/id of the model the reviewer runs on; use another model than the worker's for an independent check. Omitted: the worker's own model." })), reviewThinking: Type.Optional(ThinkingSchema), async: Type.Optional(Type.Boolean({ description: "true: return the workflow id at once and run in the background; Pi sends one follow-up message with the result when it ends, so the turn is not held meanwhile." })), worktree: Type.Optional(Type.Boolean({ description: "parallel only: true gives each task whose role can edit or write its own git worktree and branch; false shares the directory. Default: a worktree for each such task when two or more can write." })), tasks: Type.Array(Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) }), { minItems: 1, maxItems: MAX_TASKS }) });
+const WorkSchema = Type.Object({ mode: Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]), review: Type.Optional(Type.Boolean({ description: "A reviewer conversation checks each answer and may send the worker back, at most twice." })), testCommand: Type.Optional(Type.String({ maxLength: 500, description: "Shell command run after a worker edits files; a failure sends the worker back, at most twice." })), reviewModel: Type.Optional(Type.String({ description: "review only: provider/id of the model the reviewer runs on; use another model than the worker's for an independent check. Omitted: the worker's own model." })), reviewThinking: Type.Optional(ThinkingSchema), async: Type.Optional(Type.Boolean({ description: "true: return the workflow id at once and run in the background; Pi sends one follow-up message with the result when it ends, so the turn is not held meanwhile." })), worktree: Type.Optional(Type.Boolean({ description: "parallel only: true gives each task whose role can edit or write its own git worktree and branch; false shares the directory. Default: a worktree for each such task when two or more can write, unless every one of them has owns." })), tasks: Type.Array(Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) }), { minItems: 1, maxItems: MAX_TASKS }) });
 
 
 // Each load of this module is one instance, and /reload loads another. Only the latest, until its shutdown, starts workers
@@ -204,8 +205,10 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
   } else {
     const picked = await selectWorkerTools(task.tools), messaging = (runtime as DrivableRuntime).messaging;
     const agent = await workerAgentOptions(runtime, { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, instructions: task.instructions, compaction: workflow.compaction, codemode: workflow.codemode, tools: picked, ...(workflow.mode === "parallel" && workflow.tasks.length > 1 && messaging ? { extraTools: [messaging.tool] } : {}) });
+    const cwd = task.cwd ?? workflow.cwd;
+    if (task.scratch) { await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
-    await record(tx, conversationId, async () => { await gates?.(tx, conversationId); });
+    await record(tx, conversationId, async () => { await gates?.(tx, conversationId); if (task.scratch) await ownershipInit({ cwd, scratch: task.scratch, ...(task.owns ? { owns: task.owns } : {}) })(tx, conversationId); });
   } }, BACKGROUND_CONTEXT);
   }
   void settleJob(runtime, job).catch(() => {});
@@ -306,7 +309,7 @@ async function openRuntime(ctx: ExtensionContext) {
   try {
     const [mcpResult, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
     if (ended.has(sid)) throw new Error("Durable teamwork runtime closed");
-    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, SearchTools, ...mcpResult.extensions, workerCodemode(), messaging.extension, createGatesExtension(), ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, PEER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
+    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, SearchTools, ...mcpResult.extensions, workerCodemode(), messaging.extension, createGatesExtension(), createOwnershipExtension(), ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, PEER_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
     // The runtime that is kept keeps the tool its workers were given, and that tool learns the runtime.
     runtime.messaging ??= messaging;
     runtime.messaging.ref.value = runtime;
@@ -708,8 +711,12 @@ export default function (pi: ExtensionAPI) {
         const tools = (await selectWorkerTools(task.tools ?? role.tools)).map((tool) => tool.name);
         // Task over role over session, checked here so a model that is missing or has no credentials starts nothing.
         const { provider, modelId } = resolveModel(ctx.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model, task.model));
-        return { role: task.role, task: task.task, instructions: withRules(role.instructions, ctx.cwd), tools, provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(ctx.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
+        return { role: task.role, task: task.task, instructions: withRules(role.instructions, ctx.cwd), tools, ...(task.owns ? { owns: normalizeOwned(ctx.cwd, task.owns) } : task.role === "challenger" ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(ctx.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
       }));
+      if (params.mode === "parallel") {
+        const names = peerNames(tasks), [conflict] = ownershipConflicts(tasks.map((task, index) => ({ name: names[index], owns: task.owns })));
+        if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
+      }
       const id = crypto.randomUUID().slice(0, 8);
       const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
       try {
@@ -721,6 +728,12 @@ export default function (pi: ExtensionAPI) {
           tasks[index].instructions += `\n\nYour working directory is an isolated git worktree on branch ${tree.branch}. Commit your changes there; the parent merges them.`;
         }
       } catch (error) { await Promise.all(trees.map((tree) => tree.undo())); throw error; }
+      for (const [index, task] of tasks.entries()) {
+        task.scratch = join(task.cwd ?? ctx.cwd, ".teamwork", "scratch", `${id}-${index + 1}`);
+        // A challenger without owned paths owns none: it writes only to its scratch directory. Any other task without owns is unrestricted.
+        const limit = !task.owns ? "" : task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory; any other edit or write is blocked. ` : "You may edit and write only in your scratch directory; any other edit or write is blocked. ";
+        task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
+      }
       if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
       if (params.mode === "parallel" && tasks.length > 1) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
       const workflow: Workflow = { id, mode: params.mode, cwd: ctx.cwd, ...(params.async ? { async: true } : {}), ...workerSettings(pi), ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };

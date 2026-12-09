@@ -174,6 +174,11 @@ test("only parallel tasks that can edit or write get a worktree", () => {
   assert.deepEqual(worktreeTasks("parallel", false, [write, write]), []);
   assert.deepEqual(worktreeTasks("chain", true, [write, write]), []);
   assert.deepEqual(worktreeTasks("single", true, [write]), []);
+  // Writers that all own their paths share the directory; one without owns brings the worktrees back.
+  const owner = (path: string) => ({ ...write, owns: [path] });
+  assert.deepEqual(worktreeTasks("parallel", undefined, [owner("a"), owner("b"), read]), []);
+  assert.deepEqual(worktreeTasks("parallel", undefined, [owner("a"), write]), [0, 1]);
+  assert.deepEqual(worktreeTasks("parallel", true, [owner("a"), owner("b")]), [0, 1]);
 });
 
 test("a task that failed to start fails straight from pending, and a cancelling workflow ends once nothing runs", () => {
