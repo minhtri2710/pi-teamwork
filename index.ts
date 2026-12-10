@@ -21,6 +21,7 @@ import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerC
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { assistantText, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
@@ -757,6 +758,8 @@ async function delegate(runtime: DurableRuntime, project: Readonly<Project>, cal
 }
 
 export default function (pi: ExtensionAPI) {
+  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
+  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
   (globalThis as Record<symbol, unknown>)[INSTANCE] = instance;
   instance.retired = false;
   // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
