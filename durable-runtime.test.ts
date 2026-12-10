@@ -591,6 +591,22 @@ test("worker text shown to the terminal loses its escape sequences but keeps its
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+test("a transcript shows a worker's prompt as a [system] line, and entryId shows that entry in full with the codemode description", async () => {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession({ defaultTools: ["codemode"] });
+  faux.setResponses([fauxAssistantMessage("looked")]);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "explorer", task: "t" }] }, undefined, undefined, ctx);
+  const job = /job (\w+)/.exec(result.content[0].text)![1];
+  const page = (await tools.teamwork_transcript.execute("id", { jobId: job }, undefined, undefined, ctx)).content[0].text;
+  const line = /^#(\d+) \[pi\.system\] \[system\] sections: [^\n]*; tools: [^\n]*\+codemode/m.exec(page);
+  assert.ok(line, page);
+  const full = await tools.teamwork_transcript.execute("id", { jobId: job, entryId: Number(line[1]) }, undefined, undefined, ctx);
+  assert.equal(full.details.entries.length, 1);
+  assert.match(full.content[0].text, /## tool codemode\n[^\n]*[\s\S]*api\(/);
+  assert.match(full.content[0].text, /<instructions>\nExplore the repository read-only/);
+  await assert.rejects(tools.teamwork_transcript.execute("id", { jobId: job, entryId: 999999 }, undefined, undefined, ctx), /has no entry 999999/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
 test("an async workflow returns at once and its result is sent once, when Pi is idle", async () => {
   const { tools, on, sent, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
   faux.setResponses([fauxAssistantMessage("background answer")]);

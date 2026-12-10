@@ -57,7 +57,7 @@ const DEFAULT_ROLES = new Map<string, Role>([
 const SCRATCH_ONLY = new Set(["challenger", "verifier"]);
 const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
 const SendSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32, description: "A finished task's job id, from the workflow report or teamwork_status" }), message: Type.String({ minLength: 1, maxLength: 12000 }) });
-const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })) });
+const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })), entryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show only this entry, in full: a [system] entry's whole prompt and tool descriptions" })) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
 const literals = <T extends string>(values: readonly T[], options?: { description: string }) => Type.Union(values.map((value) => Type.Literal(value)), options);
 const ProjectSchema = Type.Object({
@@ -843,7 +843,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "teamwork_transcript", label: "Teamwork Transcript", description: "Read a worker's conversation: messages, tool calls and guard notes, newest page last. Pass beforeEntryId from the previous page to read further back.", parameters: TranscriptSchema, annotations: { readOnlyHint: true },
+    name: "teamwork_transcript", label: "Teamwork Transcript", description: "Read a worker's conversation: messages, tool calls, guard notes and a [system] line for each prompt or tool change, newest page last. Pass beforeEntryId from the previous page to read further back, or entryId to show one entry in full (a [system] entry's whole prompt and tool descriptions).", parameters: TranscriptSchema, annotations: { readOnlyHint: true },
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown job ${params.jobId}`);
       const runtime = await openRuntime(ctx);
@@ -851,6 +851,12 @@ export default function (pi: ExtensionAPI) {
       if (!job) throw new Error(`Unknown job ${params.jobId}`);
       const conversation = await runtime.harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
       if (!conversation) throw new Error(`Job ${job.id} conversation is missing`);
+      if (params.entryId) {
+        const entry = (await conversation.entries({ minEntryId: params.entryId as EntryId, maxEntryId: params.entryId as EntryId }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
+        if (!entry) throw new Error(`Job ${job.id} has no entry ${params.entryId}`);
+        const shown = { id: entry.id as number, kind: entry.kind, text: entryText(entry, { full: true }) };
+        return { content: [{ type: "text", text: plain(`#${shown.id} [${shown.kind}] ${shown.text}`) }], details: { jobId: job.id, entries: [shown] } };
+      }
       const page = await conversation.entries({ order: "descending", ...(params.beforeEntryId ? { maxEntryId: (params.beforeEntryId - 1) as EntryId } : {}) }, params.limit ?? 40, undefined, BACKGROUND_CONTEXT);
       const entries = [...page.items].reverse().map((entry) => ({ id: entry.id as number, kind: entry.kind, text: entryText(entry) })).filter((entry) => entry.text);
       // Worker text is untrusted and reaches the terminal through the tool result: no escape sequence of it may run there.
