@@ -12,7 +12,7 @@ import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-dur
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { cell, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
-import { peerNames, writesFiles } from "./workflow-utils.ts";
+import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
 
@@ -334,7 +334,7 @@ export function createProjectRunner(deps: RunnerDeps) {
   /** Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's orchestrator. */
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
-    const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(["read", "grep", "find", "bash"]), extraTools: tools });
+    const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(builtInTools(["read", "grep", "find", "bash"])), extraTools: tools });
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
       const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === project.name) as Project | undefined;
       if (!current) throw new Error(`Unknown teamwork project ${project.name}`);

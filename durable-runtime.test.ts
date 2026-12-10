@@ -1614,3 +1614,30 @@ test("after the last milestone a failing Success Auditor sends the orchestrator 
   } finally { await session.close(); }
 });
 
+
+test("a built-in role's task gets skill_search while a worker extension offers it; a custom role and a task's own tools do not", async () => {
+  const { registerWorkerExtension } = await import("@minhtri2710/pi-durable-shared/worker-extensions");
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const run = async (ctx: any, tasks: object[]) => {
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, tasks }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
+    const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+    return (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows.at(-1)!.tasks.map((task: any) => task.tools);
+  };
+  const tasks = [{ role: "explorer", task: "t" }, { role: "custom", task: "t" }, { role: "explorer", task: "t", tools: ["read"] }];
+  const without = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  const withSkills = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  try {
+    for (const ctx of [without, withSkills]) await tools.teamwork_define_role.execute("id", { name: "custom", instructions: "x", tools: ["read"] }, undefined, undefined, ctx);
+    assert.deepEqual(await run(without, tasks), [["read", "grep", "find", "bash"], ["read"], ["read"]]);
+    const unregister = registerWorkerExtension({ name: "workers.ext.fake-skills", tools: [{ name: "skill_search" }] } as never);
+    try {
+      assert.deepEqual(await run(withSkills, tasks), [["read", "grep", "find", "bash", "skill_search"], ["read"], ["read"]]);
+    } finally { unregister(); }
+  } finally {
+    await closeDurableRuntime(without, "pi-teamwork");
+    await closeDurableRuntime(withSkills, "pi-teamwork");
+  }
+});
+

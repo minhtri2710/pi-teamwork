@@ -1,7 +1,13 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
+import { offeredWorkerTool } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { GATE_NOTE_KIND } from "./gates.ts";
+
+/** A built-in tool list (a built-in role's, the project orchestrator's) with `skill_search` added while a loaded worker extension (pi-config) offers it. */
+export function builtInTools(tools: readonly string[]): string[] {
+  return offeredWorkerTool("skill_search") ? [...tools, "skill_search"] : [...tools];
+}
 
 /** The text of every assistant message of an entry: a run's answer entry may hold several. */
 export function assistantText(entry: EntryRecord | undefined): string {

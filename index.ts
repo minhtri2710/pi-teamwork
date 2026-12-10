@@ -22,7 +22,7 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
-import { assistantText, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, builtInTools, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
@@ -715,8 +715,8 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   const tasks: Task[] = await Promise.all(params.tasks.map(async (task) => {
     const role = roles.get(task.role);
     if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
-    // The task's tools replace the role's; the expanded names are what the worker gets.
-    const tools = (await selectWorkerTools(task.tools ?? role.tools)).map((tool) => tool.name);
+    // The task's tools replace the role's; the expanded names are what the worker gets. A custom role keeps its list as given.
+    const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools))).map((tool) => tool.name);
     // Task over role over session, checked here so a model that is missing or has no credentials starts nothing.
     const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model, task.model));
     return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd), tools, ...(task.owns ? { owns: normalizeOwned(env.cwd, task.owns) } : SCRATCH_ONLY.has(task.role) ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
