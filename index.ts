@@ -740,12 +740,12 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   return { runtime, workflow, trees };
 }
 /** A project orchestrator's delegation or a gate: the shared launch path on the project's stored model and settings, async, tagged with the project, the orchestrator its report goes to and the gate it is. */
-async function delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: Pick<WorkParams, "mode" | "tasks">, check: (state: WorkflowsState, id: string) => void, gate?: GateTag) {
+async function delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: Pick<WorkParams, "mode" | "tasks">, check: (state: WorkflowsState, workflow: Readonly<Workflow>) => void, gate?: GateTag) {
   const registry = (runtime as DrivableRuntime).modelRegistry;
   if (!registry || !project.model) throw new Error("The teamwork runtime has no model registry or the project no model");
   const { workflow, trees } = await prepareWorkflow(async () => runtime, { cwd: project.cwd, modelRegistry: registry, model: { provider: project.model.provider, id: project.model.modelId }, thinkingLevel: project.thinking, settings: project.settings ?? {} }, { ...params, async: true });
   Object.assign(workflow, { project: project.name, orchestratorConversation: caller, ...(gate ? { gate } : {}) });
-  await launch(runtime, workflow, trees, undefined, undefined, (state) => check(state, workflow.id));
+  await launch(runtime, workflow, trees, undefined, undefined, (state) => check(state, workflow));
   return workflow.id;
 }
 

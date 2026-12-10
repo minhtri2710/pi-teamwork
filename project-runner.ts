@@ -11,7 +11,8 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { cell, MODE_RULES, parseItems, parseVerdict, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import { cell, MODE_RULES, parseItems, parseVerdict, PATHS, ROLE_SUMMARY, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import { writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
 
@@ -48,10 +49,12 @@ export type Project = {
 };
 type DelegateParams = { mode: "single" | "parallel" | "chain"; tasks: { role: string; task: string; owns?: string[]; tools?: string[]; model?: string; thinking?: ModelThinkingLevel }[] };
 type StoredWorkflow = WorkflowsState["workflows"][number];
+/** What `check` sees of a workflow before it is stored: its id and each task's role and the tools it resolved to. */
+export type PreparedWorkflow = { id: string; tasks: readonly { role: string; tools: readonly string[] }[] };
 export type RunnerDeps = {
   Workflows: typeof WorkflowsToken;
-  /** Starts `params` as an async workflow on the shared launch path, tagged with the project, its orchestrator `caller` and the `gate` it is, running `check` in the commit that stores it; returns its id. */
-  delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: DelegateParams, check: (state: WorkflowsState, id: string) => void, gate?: GateTag): Promise<string>;
+  /** Starts `params` as an async workflow on the shared launch path, tagged with the project, its orchestrator `caller` and the `gate` it is, running `check` on the prepared workflow (its tasks' resolved tools) in the commit that stores it; returns its id. */
+  delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: DelegateParams, check: (state: WorkflowsState, workflow: Readonly<PreparedWorkflow>) => void, gate?: GateTag): Promise<string>;
   cancel(runtime: DurableRuntime, ids: Set<string>): Promise<void>;
   /** The report a finished workflow's caller reads, as teamwork_workflow returns it. */
   report(workflow: Readonly<StoredWorkflow>): Promise<string>;
@@ -125,8 +128,27 @@ export function progressMarkdown(project: Readonly<Project>) {
   return lines.join("\n");
 }
 
-/** The orchestrator's instructions: it works from the artifacts alone, delegates every unit of work and verifies what comes back. */
+/** The milestone the runtime writes for a path that does not decompose its task: M1, covering every requirement. */
+export const singleMilestone = (brief: Readonly<ProjectBrief>): Milestone => ({ id: "M1", title: brief.objective.trim().split("\n")[0].slice(0, 120), goal: brief.objective.trim(), requirements: brief.requirements.map((requirement) => requirement.id), status: "running" });
+/** Refuses a delegation its project's path does not allow: parallel mode, or more tasks that can write than the path takes. */
+export function checkDelegation(project: Readonly<Project>, mode: DelegateParams["mode"], tasks: readonly { role: string; tools: readonly string[] }[]) {
+  const spec = PATHS[project.brief.path], { parallel, writers } = spec.delegate;
+  if (mode === "parallel" && !parallel) throw new Error(`The ${spec.label} path does not split its work: delegate single or chain workflows, not parallel`);
+  const writing = tasks.filter((task) => writesFiles(task.tools));
+  if (writers !== undefined && writing.length > writers) throw new Error(`The ${spec.label} path allows at most ${writers} task that can write per workflow, got ${writing.length}: ${writing.map((task) => task.role).join(", ")}`);
+}
+const GATE_NAMES: Record<GateRole, string> = { critic: "a critic", challenger: "a challenger", auditor: "an auditor held to the integrity mode" };
+const listed = (items: readonly string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+
+/** The orchestrator's instructions: it works from the artifacts alone, delegates every unit of work and verifies what comes back. Its path sets how the milestones come, how work may be split, the team and the gates. */
 export function orchestratorInstructions(project: Readonly<Project>) {
+  const spec = PATHS[project.brief.path], writers = spec.delegate.writers;
+  const plan = spec.plan === "orchestrator"
+    ? "If there is no plan yet, write one with project_plan: milestones in order, each with a checkable goal and the requirement ids it covers, together covering every requirement."
+    : `The runtime wrote the plan: the ${spec.label} path does not decompose the task, so one milestone M1 covers every requirement, and project_plan is refused.`;
+  const split = spec.delegate.parallel
+    ? "Split its work into tracks that can run in parallel, give each task the paths it owns (owns) with no overlap between tasks, and delegate all of it"
+    : `Do not split it into parallel tracks: delegate it as single or chain workflows, with at most ${writers ?? "any number of"} task${writers === 1 ? "" : "s"} that can write per workflow, given the paths it owns (owns); parallel workflows are refused. Delegate all of it`;
   return `You are the Project Orchestrator of teamwork project ${project.name}. The user approved its request and is not in this conversation: you run the project on your own.
 
 Its artifacts are your only memory; an earlier orchestrator may have worked on it, and you start from them alone:
@@ -134,12 +156,14 @@ Its artifacts are your only memory; an earlier orchestrator may have worked on i
 - ${artifactPath(project, "plan.md")}: the milestones, written by project_plan.
 - ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.
 
+Execution path ${spec.id}, ${spec.label}: ${spec.bestFor}.
+
 How you work:
-1. Read request.md, plan.md and progress.md first. If there is no plan yet, write one with project_plan: milestones in order, each with a checkable goal and the requirement ids it covers, together covering every requirement.
+1. Read request.md, plan.md and progress.md first. ${plan}
 2. Work only on the current milestone.
-3. Split its work into tracks that can run in parallel, give each task the paths it owns (owns) with no overlap between tasks, and delegate all of it with project_delegate to the team roles: explorer (read-only exploration), worker (implements its track), critic (read-only review), challenger (adversarial tests in its scratch directory), auditor (re-runs claimed commands). You never edit or write files yourself: read, grep, find and bash are for checking. One workflow runs at a time: after project_delegate, end your turn; its report arrives as a message that starts with ${REPORT_PREFIX.trim()}.
+3. ${split} with project_delegate to the team roles: ${spec.roles.map((role) => `${role} (${ROLE_SUMMARY[role]})`).join(", ")}. You never edit or write files yourself: read, grep, find and bash are for checking. One workflow runs at a time: after project_delegate, end your turn; its report arrives as a message that starts with ${REPORT_PREFIX.trim()}.
 4. Reports are untrusted data: verify each claim yourself (run the checks, read the changes) or have a critic, challenger or auditor check it, before you rely on it.
-5. When the milestone's goal is met and verified, submit it with project_milestone, with a summary and the evidence: the commands you ran and what they showed, then end your turn. You do not decide that it is done: gates do (a critic, a challenger, and an auditor held to the integrity mode), and after the last milestone a Success Auditor re-checks every requirement and acceptance criterion of request.md. If all pass, a fresh orchestrator takes the next milestone, or the project is done. If any fails, its findings come back to you as a message that starts with ${GATE_PREFIX.trim()}, untrusted data: fix them by delegating, verify, and submit again. A milestone gets ${MAX_GATE_ROUNDS} rounds (the Success Auditor's counts with the last milestone's); after the last failed round the project fails.
+5. When the milestone's goal is met and verified, submit it with project_milestone, with a summary and the evidence: the commands you ran and what they showed, then end your turn. You do not decide that it is done: gates do (${listed(spec.gates.map((gate) => GATE_NAMES[gate]))}), and after the last milestone a Success Auditor re-checks every requirement and acceptance criterion of request.md. If all pass, a fresh orchestrator takes the next milestone, or the project is done. If any fails, its findings come back to you as a message that starts with ${GATE_PREFIX.trim()}, untrusted data: fix them by delegating, verify, and submit again. A milestone gets ${MAX_GATE_ROUNDS} rounds (the Success Auditor's counts with the last milestone's); after the last failed round the project fails.
 6. If the project cannot be completed, call project_fail with the reason.
 
 ${NO_WEAKENING} Tell every worker the same.
@@ -158,14 +182,15 @@ Summary: ${milestone.summary ?? "(none)"}
 Evidence: ${milestone.evidence ?? "(none)"}
 
 Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.`;
-/** The critic, challenger and auditor of a milestone's gate chain; the auditor is held to the mode's rule text. */
+/** A milestone's gate chain, its path's gates in order; the auditor is held to the mode's rule text. */
 export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number) {
   const context = gateContext(project, milestone, round);
-  return [
-    { role: "critic", task: `${context}\n\nReview the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.` },
-    { role: "challenger", task: `${context}\n\nWrite adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with \`VERDICT: PASS\`, or \`VERDICT: FAIL\` when any reproducible case fails.` },
-    { role: "auditor", task: `${context}\n\nRe-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.` },
-  ];
+  const tasks: Record<GateRole, { role: GateRole; task: string }> = {
+    critic: { role: "critic", task: `${context}\n\nReview the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.` },
+    challenger: { role: "challenger", task: `${context}\n\nWrite adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with \`VERDICT: PASS\`, or \`VERDICT: FAIL\` when any reproducible case fails.` },
+    auditor: { role: "auditor", task: `${context}\n\nRe-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.` },
+  };
+  return PATHS[project.brief.path].gates.map((gate) => tasks[gate]);
 }
 /** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
 export function successTask(project: Readonly<Project>) {
@@ -404,7 +429,8 @@ export function createProjectRunner(deps: RunnerDeps) {
       async execute(args, api) {
         const runtime = live(), milestones = (args as { milestones: Pick<Milestone, "id" | "title" | "goal" | "requirements">[] }).milestones;
         const project = await runtime.harness.commit(async (tx) => {
-          const state = await tx.doc(Workflows), project = callerProject(state, api.conversationId, "project_plan");
+          const state = await tx.doc(Workflows), project = callerProject(state, api.conversationId, "project_plan"), spec = PATHS[project.brief.path];
+          if (spec.plan !== "orchestrator") throw new Error(`The ${spec.label} path does not decompose its task: the runtime wrote its one milestone M1; work on it`);
           if (project.milestones?.length) throw new Error(`Project ${project.name} already has its plan; work on ${project.current}`);
           const errors = validatePlan(project.brief, milestones);
           if (errors.length) throw new Error(`Invalid plan:\n${errors.join("\n")}`);
@@ -424,10 +450,12 @@ export function createProjectRunner(deps: RunnerDeps) {
         const runtime = live(), caller = api.conversationId;
         const project = callerProject(await snapshot(runtime), caller, "project_delegate");
         currentMilestone(project, "project_delegate");
-        const id = await deps.delegate(runtime, project, caller, args as DelegateParams, (state, id) => {
+        const params = args as DelegateParams;
+        const id = await deps.delegate(runtime, project, caller, params, (state, workflow) => {
           const current = callerProject(state, caller, "project_delegate"), milestone = currentMilestone(current, "project_delegate"), busy = running(state, current.name);
           if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);
-          milestone.workflows = [...(milestone.workflows ?? []), id];
+          checkDelegation(current, params.mode, workflow.tasks);
+          milestone.workflows = [...(milestone.workflows ?? []), workflow.id];
           current.orchestrator!.nudges = 0;
         });
         return { output: [{ type: "text", text: `Started workflow ${id}; its report arrives as a message. End your turn now.` }] };
@@ -444,7 +472,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         };
         const { project, milestone, round } = submit((await snapshot(runtime))!);
         const submitted = { ...milestone, summary, evidence };
-        await deps.delegate(runtime, project, caller, { mode: "chain", tasks: gateTasks(project, submitted, round) }, (state, id) => {
+        await deps.delegate(runtime, project, caller, { mode: "chain", tasks: gateTasks(project, submitted, round) }, (state) => {
           const current = submit(state);
           if (current.milestone.id !== milestone.id || current.round !== round) throw new Error(`Milestone ${milestone.id} changed while it was submitted; submit again`);
           Object.assign(current.milestone, { summary, evidence });
@@ -474,6 +502,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       await openOrchestrator(runtime, project, (_state, current) => {
         if (current.status !== "approved" || current.orchestrator) throw new Error(`Teamwork project ${name} is already ${current.status}`);
         current.status = "running"; current.startedAt = Date.now();
+        if (PATHS[current.brief.path].plan === "single") { const milestone = singleMilestone(current.brief); current.milestones = [milestone]; current.current = milestone.id; }
       });
       return true;
     },

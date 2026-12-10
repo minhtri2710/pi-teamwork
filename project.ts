@@ -39,11 +39,16 @@ export type TeamRole = "explorer" | "worker" | "critic" | "challenger" | "audito
 /** What each team role does, as the orchestrator is told. */
 export const ROLE_SUMMARY: Record<TeamRole, string> = { explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands" };
 export type GateRole = "critic" | "challenger" | "auditor";
-/** Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its orchestrator delegates to and its gate chain, in order. */
-export type PathSpec = { id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[] };
+/**
+ * Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its
+ * orchestrator delegates to, its gate chain in order, who writes the milestones (the orchestrator with project_plan, or
+ * the runtime: one milestone M1 covering every requirement), and what one delegated workflow may hold: parallel mode, and
+ * at most `writers` tasks that can write to the repository (unbounded when absent).
+ */
+export type PathSpec = { id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[]; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number } };
 export const PATHS: Record<ExecutionPath, PathSpec> = {
-  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"] },
-  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"] },
+  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"], plan: "orchestrator", delegate: { parallel: true } },
+  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"], plan: "single", delegate: { parallel: false, writers: 1 } },
 };
 
 export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; path: ExecutionPath; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };

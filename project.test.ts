@@ -42,6 +42,8 @@ test("PATHS describes each execution path by its id, with the roles it delegates
   assert.equal(PATHS.general.signal, "the default");
   assert.deepEqual(PATHS.general.gates, ["critic", "challenger", "auditor"]);
   assert.deepEqual(PATHS.iterative.gates, PATHS.general.gates, "iterative keeps the general gates");
+  assert.deepEqual([PATHS.general.plan, PATHS.general.delegate], ["orchestrator", { parallel: true }]);
+  assert.deepEqual([PATHS.iterative.plan, PATHS.iterative.delegate], ["single", { parallel: false, writers: 1 }], "iterative is one milestone the runtime writes, one writer per workflow, never parallel");
 });
 
 test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or no verdict fails closed", () => {

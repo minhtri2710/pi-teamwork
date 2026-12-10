@@ -1124,7 +1124,7 @@ test("a path a parallel peer owns is not blamed on the task whose command saw it
 });
 
 /** A session in a fresh git repository on the faux model, with teamwork's tools and commands, the notes it shows and the messages it sends; `respond` answers every model request. */
-async function runnerSession(respond: (context: any) => any) {
+async function runnerSession(respond: (context: any) => any, brief: object = {}) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { default: teamwork, Workflows } = await import("./index.ts");
@@ -1137,7 +1137,7 @@ async function runnerSession(respond: (context: any) => any) {
   faux.setResponses(Array.from({ length: 60 }, () => respond));
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {} } };
-  await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"] }, undefined, undefined, ctx);
+  await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...brief }, undefined, undefined, ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const state = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   const project = async () => (await state()).projects!.find((item) => item.name === "sum-cli")!;
@@ -1332,6 +1332,43 @@ test("on session start an unadmitted report is admitted into the current orchest
   } finally { release(); await session.close(); }
 });
 
+
+test("an iterative project runs as one milestone M1 the runtime writes: project_plan and parallel or two-writer workflows are refused, and its gates end it done", async () => {
+  const results: string[] = [];
+  let instructions = "";
+  const session = await runnerSession(async (context: any) => {
+    if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
+    instructions ||= JSON.stringify(context.messages[0]);
+    const last = context.messages.at(-1), text = lastText(context);
+    if (last.role === "user" && text.includes("Your milestone is M1")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult") results.push(text);
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "parallel", tasks: [{ role: "worker", task: "write sum.js", owns: ["sum.js"] }, { role: "explorer", task: "read" }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate" && results.length === 2) return await turn("project_delegate", { mode: "chain", tasks: [{ role: "worker", task: "write sum.js", owns: ["sum.js"] }, { role: "worker", task: "write sum.test.js", owns: ["sum.test.js"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate" && results.length === 3) return await turn("project_delegate", { mode: "chain", tasks: [{ role: "explorer", task: "find where to add it" }, { role: "worker", task: "write sum.js with its tests", owns: ["sum.js", "sum.test.js"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
+    if (text.includes("[teamwork report]")) return await turn("project_milestone", { summary: "sum.js sums and rejects non-integers", evidence: "node --test passed" });
+    return await turn("nothing to do");
+  }, { path: "iterative" });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    const started = await session.project();
+    assert.deepEqual(started.milestones!.map((milestone) => [milestone.id, milestone.title, milestone.goal, milestone.requirements, milestone.status]), [["M1", "Print the sum of integer arguments", "Print the sum of integer arguments", ["R1", "R2"], "running"]], "the runtime wrote one milestone covering every requirement");
+    assert.equal(started.current, "M1");
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    assert.match(results[0], /The Iterative coding path does not decompose its task: the runtime wrote its one milestone M1/);
+    assert.match(results[1], /The Iterative coding path does not split its work: delegate single or chain workflows, not parallel/);
+    assert.match(results[2], /The Iterative coding path allows at most 1 task that can write per workflow, got 2: worker, worker/);
+    assert.match(results[3], /Started workflow \w+/);
+    const project = await session.project(), state = await session.state();
+    assert.equal(project.milestones!.length, 1, "project_plan changed nothing");
+    assert.deepEqual(state.workflows.filter((item) => !item.gate).map((item) => [item.mode, item.tasks.map((task) => task.role)]), [["chain", ["explorer", "worker"]]], "only the allowed delegation was stored");
+    assert.deepEqual(project.milestones![0].gates!.map((round) => [round.round, round.success ?? false, round.pass, round.verdicts.map((item) => item.role)]), [[1, false, true, ["critic", "challenger", "auditor"]], [1, true, true, ["auditor"]]], "the general gates, then the Success Auditor");
+    assert.match(instructions, /Execution path iterative, Iterative coding/);
+    assert.match(instructions, /The runtime wrote the plan: the Iterative coding path does not decompose the task/);
+    assert.match(instructions, /parallel workflows are refused/);
+    assert.match(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8"), /^\| M1 \| Print the sum of integer arguments \| Print the sum of integer arguments \| R1, R2 \| done \|$/m);
+  } finally { await session.close(); }
+});
 
 /**
  * A one-milestone project whose orchestrator plans, then submits at once and resubmits on every gate message; `answer`
