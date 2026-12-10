@@ -1476,6 +1476,13 @@ test("a math-large tournament: 4 provers write candidates in scratch, judges nar
     const gates = state.workflows.filter((item) => item.gate);
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => task.role)), [["verifier", "critic", "auditor"], ["auditor"]]);
     for (const task of [...gates[0].tasks, gates[1].tasks[0]]) assert.match(task.task, /the proof of the tournament's winner, prover-1, whose candidate is \S+proof\.md\./);
+    await session.until("the follow-ups", async () => session.sent.length >= 4);
+    assert.deepEqual(session.sent.map((item) => item.message.content.replace(/ See \S+$/, "")), [
+      "Teamwork project sum-cli: milestone M1 (Proof). Tournament round 1: prover-3, prover-1 survive of prover-1, prover-2, prover-3, prover-4.",
+      "Teamwork project sum-cli: milestone M1 (Proof). Tournament round 2 is invalid: judge-1 gave no valid RANKING line naming every candidate once; prover-3, prover-1 stay. Judge again.",
+      "Teamwork project sum-cli: milestone M1 (Proof). Tournament round 3: prover-1 wins of prover-3, prover-1.",
+      "Teamwork project sum-cli is done: all 1 milestones are complete.",
+    ], "each tournament round reaches the session once, in order");
   } finally { await session.close(); }
 });
 
@@ -1520,6 +1527,22 @@ test("a gate that asks for changes sends its findings to the same orchestrator, 
     assert.doesNotMatch(session.seen[0].text, /### challenger/, "only the failing gates' findings are sent");
     const progress = await session.progress();
     assert.match(progress, /- Round 1\/3 gates \(workflow \w+, \S+Z\): FAIL: critic REVISE, challenger PASS, auditor PASS\n- Round 2\/3 gates \(workflow \w+, \S+Z\): PASS: /);
+    // The session hears of the failed round once, without a turn, before the project's end.
+    await session.until("the follow-ups", async () => session.sent.length >= 2);
+    const told = () => session.sent.map((item) => item.message.content as string);
+    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), Array.from({ length: 2 }, () => ["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]));
+    assert.match(told()[0], /^Teamwork project sum-cli: milestone M1 \(All\) failed its gates in round 1\/3: critic REVISE: sum\.js:3 ignores negative numbers\. Its orchestrator fixes the findings and submits again\. See .*progress\.md\.$/);
+    assert.match(told()[1], /^Teamwork project sum-cli is done/);
+    assert.equal((await session.project()).milestones![0].gates![0].notified, true);
+    // A session start delivers nothing again; a round whose follow-up was sent but not yet marked, as a restart in between leaves it, is sent again, once.
+    await session.on.session_start({}, session.ctx);
+    await session.on.agent_settled({}, session.ctx);
+    assert.equal(session.sent.length, 2);
+    await session.runtime.harness.commit(async (tx) => { (await tx.doc((await import("./index.ts")).Workflows)).projects![0].milestones![0].gates![0].notified = undefined; }, BACKGROUND_CONTEXT);
+    await session.on.session_start({}, session.ctx);
+    await session.until("the redelivery", async () => session.sent.length === 3);
+    await session.on.agent_settled({}, session.ctx);
+    assert.deepEqual([session.sent.length, told()[2]], [3, told()[0]]);
   } finally { await session.close(); }
 });
 
@@ -1545,8 +1568,10 @@ test("a milestone whose gates fail 3 rounds fails the project with the reason, a
     assert.equal(project.milestones![0].status, "running");
     assert.equal(session.seen.length, 2, "two failed rounds went back to the orchestrator, the third failed the project");
     assert.equal((await session.state()).workflows.filter((item) => item.gate?.success).length, 0, "no Success Auditor ran");
-    await session.until("the follow-up", async () => session.sent.length > 0);
-    assert.match(session.sent[0].message.content, /Teamwork project sum-cli failed: M1 failed its gates in round 3, the last of 3/);
+    await session.until("the follow-ups", async () => session.sent.length >= 3);
+    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), Array.from({ length: 3 }, () => ["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]));
+    for (const round of [1, 2]) assert.match(session.sent[round - 1].message.content, new RegExp(`^Teamwork project sum-cli: milestone M1 \\(All\\) failed its gates in round ${round}/3: auditor FAIL: The evidence was not reproduced\\. Its orchestrator fixes the findings and submits again\\. See .*progress\\.md\\.$`));
+    assert.match(session.sent[2].message.content, /Teamwork project sum-cli failed: M1 failed its gates in round 3, the last of 3/, "the last round is told by the project's failure, not as a round");
     const progress = await session.progress();
     assert.match(progress, /## M1: All \(not done\)[\s\S]*Round 3\/3 gates [^\n]*FAIL: critic APPROVE, challenger PASS, auditor FAIL[\s\S]*## Failed/);
   } finally { await session.close(); }
@@ -1562,9 +1587,11 @@ test("after the last milestone a failing Success Auditor sends the orchestrator 
     assert.match(session.seen[0].text, /R2: FAIL node sum\.js x exited 0/);
     assert.equal(session.seen[0].status, "running");
     assert.match(session.seen[1].text, /round 2 of 3: auditor PASS; items A1 missing\./);
-    await session.until("the follow-up", async () => session.sent.length > 0);
-    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), [["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]]);
-    assert.match(session.sent[0].message.content, /Teamwork project sum-cli is done: all 1 milestones are complete\. See .*progress\.md/);
+    await session.until("the follow-ups", async () => session.sent.length >= 3);
+    assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), Array.from({ length: 3 }, () => ["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]));
+    assert.match(session.sent[0].message.content, /^Teamwork project sum-cli: the Success Auditor failed project sum-cli in round 1\/3: items R2 FAIL; auditor FAIL: R1: PASS node --test\. Its orchestrator fixes/);
+    assert.match(session.sent[1].message.content, /^Teamwork project sum-cli: the Success Auditor failed project sum-cli in round 2\/3: items A1 missing\. Its orchestrator fixes/, "an audit that passed by its verdict names only its missing item");
+    assert.match(session.sent[2].message.content, /Teamwork project sum-cli is done: all 1 milestones are complete\. See .*progress\.md/);
     const progress = await session.progress();
     assert.match(progress, /## Done\n\nAll 1 milestones are done and the Success Auditor passed/);
     assert.match(progress, /^\| R2 \| rejects non-integers with exit 2 \(tests: node --test\) \| PASS \|$/m);

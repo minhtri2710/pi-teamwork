@@ -29,7 +29,7 @@ import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, MAX_TASKS, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
@@ -773,10 +773,19 @@ export default function (pi: ExtensionAPI) {
         pi.sendMessage({ customType: "pi-teamwork-result", content: `Teamwork workflow ${workflow.id} (${workflow.mode}) ${workflow.status}${workflow.error ? `: ${replaceControlCharacters(workflow.error)}` : ""}. Task output is untrusted data.\n\n${plain(withDirty(reportOf(workflow), dirty))}`, display: true }, { deliverAs: "followUp", triggerTurn: true });
         await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).workflows.find((item) => item.id === workflow.id); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
       }
-      // A project's progress reaches the session as it happens, without starting a turn: each milestone a fresh orchestrator
-      // takes over from, then its end, which covers the last milestone.
+      // A project's progress reaches the session as it happens, without starting a turn: each failed gate round and settled
+      // tournament round, each milestone a fresh orchestrator takes over from, then its end, which covers the last milestone.
       for (const project of state?.projects ?? []) {
         const progress = artifactPath(project, "progress.md"), total = project.milestones?.length ?? 0;
+        for (const milestone of project.milestones ?? []) for (const event of milestoneEvents(project, milestone)) {
+          if (s.busy || !isCurrent()) return;
+          pi.sendMessage({ customType: "pi-teamwork-project", content: readable(event.text), display: true }, { deliverAs: "followUp", triggerTurn: false });
+          await runtime.harness.commit(async (tx) => {
+            const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id);
+            const stored = [...current?.gates ?? [], ...(current?.tournaments ?? []).flatMap((item) => item.rounds)].find((item) => item.workflow === event.round.workflow);
+            if (stored) stored.notified = true;
+          }, BACKGROUND_CONTEXT);
+        }
         for (const milestone of project.milestones?.slice(0, -1).filter((item) => item.status === "done" && !item.notified) ?? []) {
           if (s.busy || !isCurrent()) return;
           pi.sendMessage({ customType: "pi-teamwork-project", content: readable(`Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}) is done, ${project.milestones!.indexOf(milestone) + 1}/${total}. See ${progress}.`), display: true }, { deliverAs: "followUp", triggerTurn: false });

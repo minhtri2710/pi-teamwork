@@ -36,9 +36,9 @@ const FailSchema = Type.Object({ reason: Type.String({ minLength: 1, maxLength: 
 /** What a gate workflow judges: a milestone's submission in its round, or, with `success`, the whole project after the last milestone passed. */
 export type GateTag = { milestone: string; round: number; success?: boolean };
 /** One judged gate workflow: each gate's verdict, the Success Auditor's per-item verdicts, and whether all passed. */
-export type GateRound = { round: number; workflow: string; success?: boolean; verdicts: { role: string; verdict: string }[]; items?: { id: string; verdict: string }[]; pass: boolean; at: number };
+export type GateRound = { round: number; workflow: string; success?: boolean; verdicts: { role: string; verdict: string; reason?: string }[]; items?: { id: string; verdict: string }[]; pass: boolean; at: number; notified?: boolean };
 /** A judging round of a tournament: the candidates it judged, and once its report is delivered the survivors, or the judges whose ranking was invalid (the survivors then stay). */
-export type TournamentRound = { round: number; workflow: string; candidates: string[]; status: "judging" | "done" | "invalid"; survivors?: string[]; invalid?: string[] };
+export type TournamentRound = { round: number; workflow: string; candidates: string[]; status: "judging" | "done" | "invalid"; survivors?: string[]; invalid?: string[]; at?: number; notified?: boolean };
 /** A tournament of a milestone: the contestant workflow, each candidate by its task name with the file it wrote, and its judging rounds. */
 export type Tournament = { workflow: string; candidates: { id: string; file: string }[]; rounds: TournamentRound[] };
 export type Milestone = { id: string; title: string; goal: string; requirements: string[]; status: "pending" | "running" | "done"; summary?: string; evidence?: string; workflows?: string[]; gates?: GateRound[]; tournaments?: Tournament[]; endedAt?: number; notified?: boolean };
@@ -87,15 +87,17 @@ const nextRound = (milestone: Readonly<Milestone>) => (milestone.gates?.at(-1)?.
 export const auditItems = (brief: Readonly<ProjectBrief>) => [...brief.requirements.map((requirement) => ({ id: requirement.id, text: `${requirement.text} (${requirement.verify.kind}: ${requirement.verify.detail})` })), ...brief.acceptance.map((text, index) => ({ id: `A${index + 1}`, text }))];
 const verdictLine = (round: Readonly<GateRound>) => [round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", "), ...(round.items?.some((item) => item.verdict !== "PASS") ? [`items ${round.items.filter((item) => item.verdict !== "PASS").map((item) => `${item.id} ${item.verdict}`).join(", ")}`] : [])].join("; ");
 
+/** A gate's reason in one line: the first line of its output that is not its verdict, cut short. */
+const firstLine = (text: string | undefined) => { const line = (text ?? "").split("\n").map((item) => item.replace(/^[\s>*_`#-]+/, "").trim()).find((item) => item && !/^VERDICT\s*:/i.test(item)); return line && (line.length > 160 ? `${line.slice(0, 159)}…` : line.replace(/[.:;,]+$/, "")); };
 /**
  * Judges a finished gate workflow, failing closed: each gate passes only with its pass verdict as its last VERDICT line, so a
  * missing or unknown verdict, or a task that failed or was aborted, fails; the Success Auditor also needs PASS on every item.
  */
-export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: string; gate?: GateTag; tasks: readonly { role: string; status: string; output?: string }[] }>): GateRound {
-  const gate = workflow.gate!, verdicts = workflow.tasks.map((task) => ({ role: task.role, ...(task.status === "done" ? parseVerdict(task.output, ACCEPTED[task.role] ?? ["PASS", "FAIL"]) : { verdict: task.status, pass: false }) }));
+export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: string; gate?: GateTag; tasks: readonly { role: string; status: string; output?: string; error?: string }[] }>): GateRound {
+  const gate = workflow.gate!, verdicts = workflow.tasks.map((task) => ({ role: task.role, ...(task.status === "done" ? parseVerdict(task.output, ACCEPTED[task.role] ?? ["PASS", "FAIL"]) : { verdict: task.status, pass: false }), reason: firstLine(task.status === "done" ? task.output : task.error) }));
   const items = gate.success ? parseItems(workflow.tasks[0]?.status === "done" ? workflow.tasks[0].output : undefined, auditItems(project.brief).map((item) => item.id)) : undefined;
   const pass = verdicts.length > 0 && verdicts.every((item) => item.pass) && (items ?? []).every((item) => item.verdict === "PASS");
-  return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), verdicts: verdicts.map(({ role, verdict }) => ({ role, verdict })), ...(items ? { items } : {}), pass, at: Date.now() };
+  return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), verdicts: verdicts.map(({ role, verdict, pass, reason }) => ({ role, verdict, ...(!pass && reason ? { reason } : {}) })), ...(items ? { items } : {}), pass, at: Date.now() };
 }
 
 /** The current milestone's place in the plan, `M2/4`, or undefined before the plan. */
@@ -189,6 +191,21 @@ export function scopeDelegation(project: Readonly<Project>, params: DelegatePara
 export const roundLine = (round: Readonly<TournamentRound>) => round.status === "done"
   ? `Tournament round ${round.round}: ${round.survivors!.length === 1 ? `${round.survivors![0]} wins` : `${round.survivors!.join(", ")} survive`} of ${round.candidates.join(", ")}.`
   : `Tournament round ${round.round} is invalid: ${round.invalid!.join(", ")} gave no valid RANKING line naming every candidate once; ${round.candidates.join(", ")} stay. Judge again.`;
+/**
+ * The events of a milestone the session hears of, oldest first, each once (its `notified` flag): a failed gate round that
+ * did not end the project (its failure says why), and a settled tournament round.
+ */
+export function milestoneEvents(project: Readonly<Project>, milestone: Readonly<Milestone>) {
+  const gates = (milestone.gates ?? []).filter((round) => !round.pass && !round.notified && round.round < MAX_GATE_ROUNDS).map((round) => ({ at: round.at, round, text: gateEvent(project, milestone, round) }));
+  const rounds = (milestone.tournaments ?? []).flatMap((item) => item.rounds).filter((round) => round.status !== "judging" && !round.notified).map((round) => ({ at: round.at ?? 0, round, text: `Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}). ${roundLine(round)}` }));
+  return [...gates, ...rounds].sort((a, b) => a.at - b.at);
+}
+const gateEvent = (project: Readonly<Project>, milestone: Readonly<Milestone>, round: Readonly<GateRound>) => {
+  const failing = round.verdicts.filter((item) => item.verdict !== ACCEPTED[item.role]?.[0]).map((item) => `${item.role} ${item.verdict}${item.reason ? `: ${item.reason}` : ""}`);
+  const items = round.items?.filter((item) => item.verdict !== "PASS").map((item) => `${item.id} ${item.verdict}`) ?? [];
+  const what = round.success ? `the Success Auditor failed project ${project.name} in round ${round.round}/${MAX_GATE_ROUNDS}${items.length ? `: items ${items.join(", ")}` : ""}${failing.length ? `; ${failing.join("; ")}` : ""}` : `milestone ${milestone.id} (${milestone.title}) failed its gates in round ${round.round}/${MAX_GATE_ROUNDS}: ${failing.join("; ")}`;
+  return `Teamwork project ${project.name}: ${what}. Its orchestrator fixes the findings and submits again. See ${artifactPath(project, "progress.md")}.`;
+};
 /** Settles a judging round from its workflow's tasks, failing closed: every judge must have finished with a valid ranking, else the round is invalid and the survivors stay. */
 export function settleRound(round: Readonly<TournamentRound>, tasks: readonly { role: string; status: string; output?: string }[]): Pick<TournamentRound, "status" | "survivors" | "invalid"> {
   const rankings = tasks.map((task) => task.status === "done" ? parseRanking(task.output, round.candidates) : undefined), names = peerNames(tasks);
@@ -483,7 +500,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const project = state.projects?.find((item) => item.name === workflow.project);
         // A judging round settles in the commit that delivers its report, so a restart in between settles it once.
         const round = project?.milestones?.flatMap((milestone) => milestone.tournaments ?? []).flatMap((item) => item.rounds).find((item) => item.workflow === workflow.id && item.status === "judging");
-        if (round) Object.assign(round, settleRound(round, workflow.tasks));
+        if (round) Object.assign(round, settleRound(round, workflow.tasks), { at: Date.now() });
         const text = round ? `${report}\n\n${roundLine(round)}` : report;
         let id: number | undefined;
         if (conversation && project?.status === "running" && project.orchestrator?.conversationId === workflow.orchestratorConversation) {
@@ -491,9 +508,10 @@ export function createProjectRunner(deps: RunnerDeps) {
           project.orchestrator!.submissionId = id;
         }
         current.notified = true;
-        return id === undefined ? undefined : { id, conversationId: workflow.orchestratorConversation! };
+        return id === undefined ? undefined : { id, conversationId: workflow.orchestratorConversation!, round: Boolean(round) };
       }, BACKGROUND_CONTEXT);
       if (admitted) void watch(runtime, workflow.project!, admitted.conversationId, admitted.id);
+      if (admitted?.round) deps.notify(runtime);
     }
   }
 
