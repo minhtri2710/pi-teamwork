@@ -33,44 +33,75 @@ export const VERIFY_KINDS: readonly VerifyKind[] = ["tests", "benchmark", "rubri
 export type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
 
 /** How a project runs, chosen while scoping from the prompt's signals: the team its orchestrator delegates to and the gates its milestones pass. */
-export const EXECUTION_PATHS = ["general", "iterative", "review"] as const;
+export const EXECUTION_PATHS = ["general", "iterative", "review", "math", "math-large"] as const;
 export type ExecutionPath = (typeof EXECUTION_PATHS)[number];
 /** What each built-in team role does, as the orchestrator is told. */
 export const ROLE_SUMMARY = {
   explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands",
   reviewer: "read-only critique of the document from the one angle its task names", synthesizer: "merges the reviews into the review file, the only file it writes",
+  prover: "writes the proof or derivation step by step", verifier: "checks each step and searches for counterexamples with scripts in its scratch directory", judge: "read-only ranking of candidate proofs",
 } as const;
 export type TeamRole = keyof typeof ROLE_SUMMARY;
-export type GateRole = "critic" | "challenger" | "auditor";
+export type GateRole = "critic" | "challenger" | "verifier" | "auditor";
 /**
  * Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its
  * orchestrator delegates to, its gate chain in order with what each gate checks (the auditor's text is followed by the
  * integrity mode's rule and its verdict line), the file it delivers beside request.md, who writes the milestones (the
  * orchestrator with project_plan, or the runtime: one milestone M1 covering every requirement), and what one delegated
  * workflow may hold: parallel mode, at most `writers` tasks that can write (unbounded when absent), and the roles whose
- * tasks own only the delivered file, whatever owns they name.
+ * tasks own the delivered file: alone, whatever owns they name (`only`), or when they name none (`default`). A
+ * tournament path runs its milestones' work as a tournament: parallel `contestant` tasks each write a candidate,
+ * workflows of `judge` tasks rank them and the top half survives, at most `rounds` judging workflows per milestone.
  */
 export type PathSpec = {
   id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[]; checks: Readonly<Partial<Record<GateRole, string>>>;
-  artifact?: "review.md"; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number; artifactOnly?: readonly TeamRole[] };
+  artifact?: "review.md" | "proof.md"; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number; artifactOwners?: Readonly<Partial<Record<TeamRole, "only" | "default">>> };
+  tournament?: { contestant: TeamRole; judge: TeamRole; rounds: number };
 };
-const CODE_CHECKS: Record<GateRole, string> = {
+const CODE_CHECKS: Partial<Record<GateRole, string>> = {
   critic: "Review the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
   challenger: "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with `VERDICT: PASS`, or `VERDICT: FAIL` when any reproducible case fails.",
   auditor: "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened.",
+};
+const MATH_CHECKS: Partial<Record<GateRole, string>> = {
+  verifier: "Check every step of proof.md in order: each follows from the statement's assumptions and the steps before it, and every computation is right. Search for counterexamples to the statement and to each lemma with scripts in your scratch directory only, and run them; never edit proof.md. Report the first step that does not hold, and each counterexample with the command that finds it, then end with `VERDICT: PASS` when every step holds and no counterexample is found, else `VERDICT: FAIL`.",
+  critic: "Judge proof.md as a proof of the request's statement: it proves exactly that statement (not a weaker or special case), states every assumption, has no gap a reader must fill, and reads clearly. Report each gap with its step, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+  auditor: "Re-run every computation and script that proof.md and the evidence cite, and compare their real output with the claims; a claimed check that was not run, or whose output differs, fails.",
 };
 const CODE_TEAM: readonly TeamRole[] = ["explorer", "worker", "critic", "challenger", "auditor"];
 export const PATHS: Record<ExecutionPath, PathSpec> = {
   "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "orchestrator", delegate: { parallel: true } },
   "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "single", delegate: { parallel: false, writers: 1 } },
   "review": {
-    id: "review", label: "Document Review", bestFor: "multi-angle critique and synthesis of papers, RFCs and design docs", signal: "a review request: review this paper, critique this design doc", roles: ["explorer", "reviewer", "synthesizer", "critic", "auditor"], gates: ["critic", "auditor"], artifact: "review.md", plan: "orchestrator", delegate: { parallel: true, artifactOnly: ["synthesizer"] },
+    id: "review", label: "Document Review", bestFor: "multi-angle critique and synthesis of papers, RFCs and design docs", signal: "a review request: review this paper, critique this design doc", roles: ["explorer", "reviewer", "synthesizer", "critic", "auditor"], gates: ["critic", "auditor"], artifact: "review.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { synthesizer: "only" } },
     checks: {
       critic: "Judge review.md as a review of the source document: it covers correctness, clarity, novelty and risks, each finding is specific and quotes the text it is about with its location, and nothing important in the document is missed. Report each gap, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
       auditor: "Check every claim of review.md against the source document: each quote appears there at the location given, and each finding is supported by the text it cites. Name each claim that does not hold.",
     },
   },
+  "math": { id: "math", label: "Math / Proof", bestFor: "mathematical problem solving, formal bounds and theorem proving", signal: "a math prompt: prove a theorem, derive or verify a bound", roles: ["explorer", "prover", "verifier", "critic", "auditor"], gates: ["verifier", "critic", "auditor"], checks: MATH_CHECKS, artifact: "proof.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { prover: "default" } } },
+  "math-large": { id: "math-large", label: "Math / Proof (Large Team)", bestFor: "tournaments of provers on hard conjectures and combinatorial search", signal: "an explicit scale signal such as use a very large team of agents, after the user confirms its token cost", roles: ["prover", "judge", "verifier", "critic", "auditor"], gates: ["verifier", "critic", "auditor"], checks: MATH_CHECKS, artifact: "proof.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { prover: "default" } }, tournament: { contestant: "prover", judge: "judge", rounds: 3 } },
 };
+
+/**
+ * A judge's ranking: its last `RANKING: a > b > ...` line, which must name every candidate exactly once; anything else
+ * (no line, an unknown or missing candidate, a repeat) is undefined: rankings fail closed.
+ */
+export function parseRanking(text: string | undefined, candidates: readonly string[]): string[] | undefined {
+  const line = [...(text ?? "").matchAll(/^[\s>*_`#-]*RANKING\s*:\s*(.+)$/gim)].at(-1)?.[1];
+  const ranking = line?.split(">").map((item) => item.replace(/[*_`]/g, "").trim());
+  return ranking && ranking.length === candidates.length && new Set(ranking).size === ranking.length && ranking.every((id) => candidates.includes(id)) ? ranking : undefined;
+}
+/**
+ * One tournament round: the candidates the judges' rankings keep, the top half (rounded up) by Borda score (n-1 for a
+ * first place down to 0), ties going to the earlier candidate. Undefined without a ranking, or with one that is invalid.
+ */
+export function tournament(candidates: readonly string[], rankings: readonly (readonly string[] | undefined)[]): string[] | undefined {
+  if (!rankings.length || rankings.some((ranking) => !ranking)) return undefined;
+  const score = new Map(candidates.map((id) => [id, 0]));
+  for (const ranking of rankings as readonly string[][]) ranking.forEach((id, place) => score.set(id, score.get(id)! + candidates.length - 1 - place));
+  return [...candidates].sort((a, b) => score.get(b)! - score.get(a)! || candidates.indexOf(a) - candidates.indexOf(b)).slice(0, Math.ceil(candidates.length / 2));
+}
 
 export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; path: ExecutionPath; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
 

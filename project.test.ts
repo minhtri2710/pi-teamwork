@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
-import type { Project } from "./project-runner.ts";
+import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
+import { tournamentKind, type Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
@@ -41,14 +41,48 @@ test("PATHS describes each execution path by its id, with the roles it delegates
       assert.ok((spec.roles as readonly string[]).includes(gate), `${path}'s gate ${gate} is one of its roles`);
       assert.ok(spec.checks[gate]?.trim(), `${path} tells its ${gate} what to check`);
     }
-    for (const role of spec.delegate.artifactOnly ?? []) assert.ok(spec.artifact && spec.roles.includes(role), `${path}'s ${role} writes its artifact`);
+    for (const role of Object.keys(spec.delegate.artifactOwners ?? {})) assert.ok(spec.artifact && (spec.roles as readonly string[]).includes(role), `${path}'s ${role} writes its artifact`);
+    if (spec.tournament) for (const role of [spec.tournament.contestant, spec.tournament.judge]) assert.ok(spec.roles.includes(role), `${path}'s tournament role ${role} is one of its roles`);
   }
   assert.equal(PATHS.general.signal, "the default");
   assert.deepEqual(PATHS.general.gates, ["critic", "challenger", "auditor"]);
   assert.deepEqual(PATHS.iterative.gates, PATHS.general.gates, "iterative keeps the general gates");
   assert.deepEqual([PATHS.general.plan, PATHS.general.delegate], ["orchestrator", { parallel: true }]);
   assert.deepEqual([PATHS.iterative.plan, PATHS.iterative.delegate], ["single", { parallel: false, writers: 1 }], "iterative is one milestone the runtime writes, one writer per workflow, never parallel");
-  assert.deepEqual([PATHS.review.gates, PATHS.review.artifact, PATHS.review.delegate.artifactOnly], [["critic", "auditor"], "review.md", ["synthesizer"]], "review has no challenger, and only its synthesizer writes review.md");
+  assert.deepEqual([PATHS.review.gates, PATHS.review.artifact, PATHS.review.delegate.artifactOwners], [["critic", "auditor"], "review.md", { synthesizer: "only" }], "review has no challenger, and only its synthesizer writes review.md");
+  for (const path of ["math", "math-large"] as const) assert.deepEqual([PATHS[path].gates, PATHS[path].artifact], [["verifier", "critic", "auditor"], "proof.md"], `${path}: the verifier in the challenger's slot`);
+  assert.deepEqual([PATHS.math.tournament, PATHS["math-large"].tournament], [undefined, { contestant: "prover", judge: "judge", rounds: 3 }]);
+  assert.match(PATHS["math-large"].signal, /very large team.*token cost/);
+});
+
+test("parseRanking takes the last RANKING line naming every candidate once, and fails closed on anything else", () => {
+  const ids = ["prover-1", "prover-2", "prover-3"];
+  assert.deepEqual(parseRanking("RANKING: prover-1 > prover-2 > prover-3\nreconsidered\n**RANKING: prover-3 > prover-1 > prover-2**", ids), ["prover-3", "prover-1", "prover-2"]);
+  for (const text of [undefined, "prover-2 is best", "RANKING: prover-1 > prover-2", "RANKING: prover-1 > prover-1 > prover-2", "RANKING: prover-1 > prover-2 > prover-9", "the ranking: prover-1 > prover-2 > prover-3"]) assert.equal(parseRanking(text, ids), undefined, String(text));
+});
+
+test("tournament keeps the top half by Borda score, ties to the earlier candidate, and nothing without valid rankings", () => {
+  const four = ["p1", "p2", "p3", "p4"];
+  assert.deepEqual(tournament(four, [["p3", "p1", "p4", "p2"]]), ["p3", "p1"]);
+  assert.deepEqual(tournament(four, [["p3", "p1", "p4", "p2"], ["p4", "p2", "p1", "p3"]]), ["p4", "p1"], "p4 scores 4, p1 and p3 tie at 3 and the earlier p1 survives");
+  assert.deepEqual(tournament(["p1", "p2"], [["p2", "p1"], ["p1", "p2"]]), ["p1"], "a tie goes to the earlier candidate");
+  assert.deepEqual(tournament(["p1", "p2", "p3"], [["p2", "p3", "p1"]]), ["p2", "p3"], "an odd field keeps the top half rounded up");
+  assert.equal(tournament(four, []), undefined);
+  assert.equal(tournament(four, [["p1", "p2", "p3", "p4"], undefined]), undefined, "one invalid ranking voids the round");
+});
+
+test("tournamentKind: contestants are a parallel workflow of provers only, judges need an undecided tournament, and a milestone gets 3 judging rounds", () => {
+  const project = { brief: brief({ path: "math-large" }) } as Project, provers = (n: number) => Array.from({ length: n }, () => ({ role: "prover" }));
+  const milestone = (rounds: number, left: string[] | undefined) => ({ id: "M1", title: "t", goal: "g", requirements: [], status: "running" as const, tournaments: left ? [{ workflow: "w", candidates: ["prover-1", "prover-2", "prover-3"].map((id) => ({ id, file: id })), rounds: Array.from({ length: rounds }, (_, index) => ({ round: index + 1, workflow: `j${index}`, candidates: left, status: "done" as const, survivors: left })) }] : [] });
+  assert.equal(tournamentKind(project, milestone(0, undefined), "parallel", provers(4)), "contestants");
+  assert.equal(tournamentKind(project, milestone(0, undefined), "single", provers(1)), undefined, "one prover is ordinary work, as writing the winner's proof");
+  assert.throws(() => tournamentKind(project, milestone(0, undefined), "parallel", [...provers(2), { role: "verifier" }]), /contestant workflow holds only prover tasks/);
+  assert.throws(() => tournamentKind(project, milestone(0, undefined), "single", [{ role: "judge" }]), /no tournament to judge/);
+  assert.throws(() => tournamentKind(project, milestone(0, ["prover-1", "prover-2"]), "parallel", [{ role: "judge" }, { role: "verifier" }]), /judging workflow holds only judge tasks/);
+  assert.equal(tournamentKind(project, milestone(2, ["prover-1", "prover-2"]), "parallel", [{ role: "judge" }, { role: "judge" }]), "judges");
+  assert.throws(() => tournamentKind(project, milestone(3, ["prover-1", "prover-2"]), "single", [{ role: "judge" }]), /M1 has had its 3 tournament rounds/);
+  assert.throws(() => tournamentKind(project, milestone(1, ["prover-2"]), "single", [{ role: "judge" }]), /decided: its winner is prover-2/);
+  assert.equal(tournamentKind({ brief: brief({ path: "math" }) } as Project, milestone(0, undefined), "parallel", provers(4)), undefined, "only a tournament path runs tournaments");
 });
 
 test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or no verdict fails closed", () => {
