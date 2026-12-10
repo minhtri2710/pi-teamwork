@@ -31,18 +31,34 @@ export const PURPOSES: readonly Purpose[] = ["demo", "production", "eval", "expl
 export type VerifyKind = "tests" | "benchmark" | "rubric";
 export const VERIFY_KINDS: readonly VerifyKind[] = ["tests", "benchmark", "rubric"];
 export type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
-export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
+
+/** How a project runs, chosen while scoping from the prompt's signals: the team its orchestrator delegates to and the gates its milestones pass. */
+export const EXECUTION_PATHS = ["general", "iterative"] as const;
+export type ExecutionPath = (typeof EXECUTION_PATHS)[number];
+export type TeamRole = "explorer" | "worker" | "critic" | "challenger" | "auditor";
+/** What each team role does, as the orchestrator is told. */
+export const ROLE_SUMMARY: Record<TeamRole, string> = { explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands" };
+export type GateRole = "critic" | "challenger" | "auditor";
+/** Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its orchestrator delegates to and its gate chain, in order. */
+export type PathSpec = { id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[] };
+export const PATHS: Record<ExecutionPath, PathSpec> = {
+  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"] },
+  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"] },
+};
+
+export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; path: ExecutionPath; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
 
 export const NAME = /^[a-z0-9-]{1,48}$/;
 const MAX_ITEMS = 20;
 const blank = (value: unknown) => typeof value !== "string" || !value.trim();
 
-/** Every problem with a brief, empty when it is valid: a slug name, non-empty text, 1-20 requirements with unique ids R1.. and 1-20 acceptance criteria, known purpose, check kinds and shortcuts. */
+/** Every problem with a brief, empty when it is valid: a slug name, non-empty text, a known execution path, 1-20 requirements with unique ids R1.. and 1-20 acceptance criteria, known purpose, check kinds and shortcuts. */
 export function validateBrief(brief: ProjectBrief): string[] {
   const errors: string[] = [];
   if (typeof brief.name !== "string" || !NAME.test(brief.name)) errors.push(`name must be 1-48 characters of a-z, 0-9 and -, got ${JSON.stringify(brief.name)}`);
   for (const key of ["objective", "audience"] as const) if (blank(brief[key])) errors.push(`${key} must not be empty`);
   if (!PURPOSES.includes(brief.purpose)) errors.push(`purpose must be one of ${PURPOSES.join(", ")}`);
+  if (!EXECUTION_PATHS.includes(brief.path)) errors.push(`path must be one of ${EXECUTION_PATHS.join(", ")}, got ${JSON.stringify(brief.path)}`);
   const requirements = Array.isArray(brief.requirements) ? brief.requirements : [];
   if (requirements.length < 1 || requirements.length > MAX_ITEMS) errors.push(`requirements must hold 1-${MAX_ITEMS} items, got ${requirements.length}`);
   const ids = new Set<string>();
@@ -91,6 +107,8 @@ export function requestMarkdown(brief: ProjectBrief, mode: IntegrityMode): strin
     `**Objective:** ${brief.objective.trim()}`, "",
     `**Purpose:** ${brief.purpose}`, "",
     `**Audience:** ${brief.audience.trim()}`, "",
+    `## Execution path: ${brief.path}`, "",
+    `${PATHS[brief.path].label}: ${PATHS[brief.path].bestFor}. Gates: ${PATHS[brief.path].gates.join(", ")}, then the Success Auditor.`, "",
     "## Requirements", "",
     "| ID | Requirement | Check | How |", "| --- | --- | --- | --- |",
     ...brief.requirements.map((requirement) => `| ${requirement.id} | ${cell(requirement.text)} | ${requirement.verify.kind} | ${cell(requirement.verify.detail)} |`), "",

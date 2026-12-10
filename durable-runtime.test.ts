@@ -853,7 +853,7 @@ async function projectSession(select?: (title: string, options: string[]) => Pro
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
   const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
-  const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
+  const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
   const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
   const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
   return { repo, tools, commands, sent, notes, titles, ctx, propose, projects, close };
@@ -869,6 +869,7 @@ test("propose writes request.md and a scratch directory, and excludes .teamwork/
     assert.equal(first.details.requestPath, agentJoin(session.repo, ".teamwork", "sum-cli", "request.md"));
     assert.match(request, /^\| R1 \| sums integers \| tests \| node --test \|$/m);
     assert.match(request, /^## Integrity mode: demo$/m);
+    assert.match(request, /^## Execution path: general$/m);
     assert.ok((await stat(agentJoin(session.repo, ".teamwork", "sum-cli", "scratch"))).isDirectory());
     await session.propose({ objective: "Print the sum, revised" });
     const exclude = await readFile(agentJoin(session.repo, ".git", "info", "exclude"), "utf8");
@@ -877,6 +878,7 @@ test("propose writes request.md and a scratch directory, and excludes .teamwork/
     const stored = await session.projects();
     assert.deepEqual(stored.map((project) => [project.name, project.status, project.mode, project.brief.objective]), [["sum-cli", "draft", "demo", "Print the sum, revised"]], "the second proposal replaced the draft");
     await assert.rejects(session.propose({ requirements: [{ id: "R1", text: "a", verify: { kind: "tests", detail: "t" } }, { id: "R1", text: "b", verify: { kind: "tests", detail: "t" } }] }), /duplicate id R1/);
+    await assert.rejects(session.propose({ path: undefined }), /path must be one of general, iterative, got undefined/);
   } finally { await session.close(); }
 });
 
@@ -945,7 +947,7 @@ test("/teamwork <goal> asks for the scoping interview and a proposal, not delega
     const { content, options } = session.sent[0];
     assert.deepEqual(options, { deliverAs: "followUp" });
     assert.match(content, /Build a tiny CLI that sums its arguments/);
-    for (const topic of [/demo, production, eval or exploration/, /audience/, /test suite, a benchmark or metric script, or a rubric an independent agent judges/, /acceptance criteria/, /libraries \(.*open-source-core \(.*external-tools \(.*read-tests \(/, /Specify what, not how/, /teamwork_project/, /do not start implementing/]) assert.match(content, topic);
+    for (const topic of [/- general, General \(distributed coding\): [^\n]*Chosen by the default\./, /- iterative, Iterative coding: [^\n]*Chosen by an explicit ask to keep it small or focused/, /demo, production, eval or exploration/, /audience/, /test suite, a benchmark or metric script, or a rubric an independent agent judges/, /acceptance criteria/, /libraries \(.*open-source-core \(.*external-tools \(.*read-tests \(/, /Specify what, not how/, /teamwork_project/, /do not start implementing/]) assert.match(content, topic);
     assert.doesNotMatch(content, /teamwork_workflow/);
     assert.deepEqual(session.commands.teamwork.getArgumentCompletions("pro").map((item: { value: string }) => item.value).slice(0, 1), ["projects"]);
     assert.ok(session.commands.teamwork.getArgumentCompletions("").some((item: { value: string }) => item.value === "approve"));
@@ -1135,7 +1137,7 @@ async function runnerSession(respond: (context: any) => any) {
   faux.setResponses(Array.from({ length: 60 }, () => respond));
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {} } };
-  await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"] }, undefined, undefined, ctx);
+  await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"] }, undefined, undefined, ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const state = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   const project = async () => (await state()).projects!.find((item) => item.name === "sum-cli")!;

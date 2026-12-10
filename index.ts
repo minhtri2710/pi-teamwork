@@ -28,7 +28,7 @@ import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneW
 import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
-import { integrityMode, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
+import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
 import { artifactPath, createProjectRunner, MAX_TASKS, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 const MAX_CONCURRENCY = 4;
@@ -52,13 +52,14 @@ const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48
 const SendSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32, description: "A finished task's job id, from the workflow report or teamwork_status" }), message: Type.String({ minLength: 1, maxLength: 12000 }) });
 const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
-const literals = <T extends string>(values: readonly T[]) => Type.Union(values.map((value) => Type.Literal(value)));
+const literals = <T extends string>(values: readonly T[], options?: { description: string }) => Type.Union(values.map((value) => Type.Literal(value)), options);
 const ProjectSchema = Type.Object({
   action: Type.Literal("propose"),
   name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "Slug of a-z, 0-9 and -, at most 48 characters; names .teamwork/<name>/" }),
   objective: Type.String({ minLength: 1, maxLength: 4000 }),
   purpose: literals(PURPOSES),
   audience: Type.String({ minLength: 1, maxLength: 1000 }),
+  path: literals(EXECUTION_PATHS, { description: `The execution path the goal's signals chose: ${EXECUTION_PATHS.map((path) => `${path} (${PATHS[path].signal})`).join("; ")}` }),
   requirements: Type.Array(Type.Object({ id: Type.String({ pattern: "^R[1-9][0-9]*$", description: "R1, R2, ..." }), text: Type.String({ minLength: 1, maxLength: 2000 }), verify: Type.Object({ kind: literals(VERIFY_KINDS), detail: Type.String({ minLength: 1, maxLength: 2000, description: "The test suite, the benchmark or metric script, or the rubric an independent agent judges" }) }) }), { minItems: 1, maxItems: 20 }),
   acceptance: Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 20, description: "Testable acceptance criteria" }),
   ruledOut: Type.Array(literals(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
@@ -549,7 +550,9 @@ ${goal}
    - acceptance criteria, each one testable;
    - which of these shortcuts are off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}.
    Ask a further round only for what is still unclear. Specify what, not how: record the outcomes the user wants, not a design or an implementation.
-2. Call teamwork_project with action "propose": a short slug name, the objective, purpose, audience, requirements R1, R2, ... each with its check, the acceptance criteria and the ruled-out shortcuts. It writes .teamwork/<name>/request.md and asks the user to approve it.
+   Choose the execution path from the goal's signals and name it in the interview, so the user can correct it:
+${EXECUTION_PATHS.map((path) => `   - ${path}, ${PATHS[path].label}: ${PATHS[path].bestFor}. Chosen by ${PATHS[path].signal}.`).join("\n")}
+2. Call teamwork_project with action "propose": a short slug name, the objective, purpose, audience, the execution path, requirements R1, R2, ... each with its check, the acceptance criteria and the ruled-out shortcuts. It writes .teamwork/<name>/request.md and asks the user to approve it.
 3. When the user revises the proposal, the tool result carries the changes they typed: apply them and propose again. When it says they gave none, ask in chat what to change, then propose again. Stop once the project is approved or left as a draft.`;
 
 const PANE_WORKFLOWS = 10;
@@ -851,7 +854,7 @@ export default function (pi: ExtensionAPI) {
     name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
     promptGuidelines: ["Call teamwork_project propose only after the /teamwork scoping interview, with what the user answered. Specify what, not how: requirements, checks and acceptance criteria state outcomes, not a design."],
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
-      const brief: ProjectBrief = { name: params.name, objective: params.objective, purpose: params.purpose, audience: params.audience, requirements: params.requirements.map((item) => ({ id: item.id, text: item.text, verify: { kind: item.verify.kind, detail: item.verify.detail } })), acceptance: [...params.acceptance], ruledOut: [...params.ruledOut] };
+      const brief: ProjectBrief = { name: params.name, objective: params.objective, purpose: params.purpose, audience: params.audience, path: params.path, requirements: params.requirements.map((item) => ({ id: item.id, text: item.text, verify: { kind: item.verify.kind, detail: item.verify.detail } })), acceptance: [...params.acceptance], ruledOut: [...params.ruledOut] };
       const errors = validateBrief(brief);
       if (errors.length) throw new Error(`Invalid project brief:\n${errors.join("\n")}`);
       const runtime = await openRuntime(ctx);

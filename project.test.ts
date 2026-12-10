@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { integrityMode, MODE_RULES, parseItems, parseVerdict, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
+import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, validateBrief, type ProjectBrief } from "./project.ts";
 import type { Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
-  name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me",
+  name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general",
   requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test sum.test.js" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "rubric", detail: "an independent agent runs it with 'a'" } }],
   acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over,
 });
@@ -24,6 +24,24 @@ test("validateBrief accepts a valid brief and names a duplicate id and a bad slu
   for (const name of ["Sum_CLI", "", "a".repeat(49)]) assert.ok(validateBrief(brief({ name })).some((error) => error.startsWith("name")), name);
   assert.ok(validateBrief(brief({ requirements: [] })).some((error) => error.startsWith("requirements")));
   assert.ok(validateBrief(brief({ acceptance: [" "] })).some((error) => error.startsWith("acceptance 1")));
+});
+
+test("validateBrief requires a known execution path", () => {
+  for (const path of EXECUTION_PATHS) assert.deepEqual(validateBrief(brief({ path })), [], path);
+  for (const path of [undefined, "", "swarm"]) assert.deepEqual(validateBrief(brief({ path: path as any })), [`path must be one of general, iterative, got ${JSON.stringify(path)}`]);
+});
+
+test("PATHS describes each execution path by its id, with the roles it delegates to and its gates in order", () => {
+  assert.deepEqual(Object.keys(PATHS), [...EXECUTION_PATHS]);
+  for (const path of EXECUTION_PATHS) {
+    const spec = PATHS[path];
+    assert.equal(spec.id, path);
+    for (const text of [spec.label, spec.bestFor, spec.signal]) assert.ok(text.trim(), `${path} has its docs text`);
+    for (const gate of spec.gates) assert.ok((spec.roles as readonly string[]).includes(gate), `${path}'s gate ${gate} is one of its roles`);
+  }
+  assert.equal(PATHS.general.signal, "the default");
+  assert.deepEqual(PATHS.general.gates, ["critic", "challenger", "auditor"]);
+  assert.deepEqual(PATHS.iterative.gates, PATHS.general.gates, "iterative keeps the general gates");
 });
 
 test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or no verdict fails closed", () => {
@@ -47,6 +65,8 @@ test("requestMarkdown lists every requirement with its check, the acceptance che
   for (const requirement of value.requirements) assert.match(markdown, new RegExp(`^\\| ${requirement.id} \\| ${requirement.text} \\| ${requirement.verify.kind} \\| ${requirement.verify.detail} \\|$`, "m"));
   assert.match(markdown, /^- \[ \] node sum\.js 1 2 prints 3$/m);
   assert.ok(markdown.includes(`## Integrity mode: demo\n\n${MODE_RULES.demo}`));
+  assert.ok(markdown.includes(`## Execution path: general\n\n${PATHS.general.label}: `));
+  assert.match(requestMarkdown(brief({ path: "iterative" }), "demo"), /^## Execution path: iterative\n\nIterative coding: one self-contained change/m);
   assert.match(markdown, /^- read-tests: /m);
 });
 
