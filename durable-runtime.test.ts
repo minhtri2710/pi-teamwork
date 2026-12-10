@@ -1366,6 +1366,8 @@ test("an iterative project runs as one milestone M1 the runtime writes: project_
     assert.match(instructions, /Execution path iterative, Iterative coding/);
     assert.match(instructions, /The runtime wrote the plan: the Iterative coding path does not decompose the task/);
     assert.match(instructions, /parallel workflows are refused/);
+    // plan.md is written after the commit that ends the project.
+    await session.until("plan.md shows M1 done", async () => /\| done \|$/m.test(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8")));
     assert.match(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8"), /^\| M1 \| Print the sum of integer arguments \| Print the sum of integer arguments \| R1, R2 \| done \|$/m);
   } finally { await session.close(); }
 });
