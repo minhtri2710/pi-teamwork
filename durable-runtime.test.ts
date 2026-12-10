@@ -878,7 +878,7 @@ test("propose writes request.md and a scratch directory, and excludes .teamwork/
     const stored = await session.projects();
     assert.deepEqual(stored.map((project) => [project.name, project.status, project.mode, project.brief.objective]), [["sum-cli", "draft", "demo", "Print the sum, revised"]], "the second proposal replaced the draft");
     await assert.rejects(session.propose({ requirements: [{ id: "R1", text: "a", verify: { kind: "tests", detail: "t" } }, { id: "R1", text: "b", verify: { kind: "tests", detail: "t" } }] }), /duplicate id R1/);
-    await assert.rejects(session.propose({ path: undefined }), /path must be one of general, iterative, got undefined/);
+    await assert.rejects(session.propose({ path: undefined }), /path must be one of general, iterative, review, got undefined/);
   } finally { await session.close(); }
 });
 
@@ -1156,7 +1156,7 @@ const PLAN = [{ id: "M1", title: "Sum", goal: "sum.js sums its integer arguments
 /** The gate a model request of a worker comes from, by its task (its first user message), or undefined for any other task. */
 const gateOf = (context: any) => {
   const task = JSON.stringify(context.messages.find((message: any) => message.role === "user"));
-  return task.includes("You are the Success Auditor") ? "success" : task.includes("Write adversarial tests of the change") ? "challenger" : task.includes("Re-run the commands the evidence claims") ? "auditor" : task.includes("Review the change for correctness and completeness") ? "critic" : undefined;
+  return task.includes("You are the Success Auditor") ? "success" : task.includes("Write adversarial tests of the change") ? "challenger" : /Re-run the commands the evidence claims|Check every claim of review\.md/.test(task) ? "auditor" : /Review the change for correctness and completeness|Judge review\.md as a review/.test(task) ? "critic" : undefined;
 };
 const PASSING: Record<string, string> = { critic: "No findings.\nVERDICT: APPROVE", challenger: "No case fails.\nVERDICT: PASS", auditor: "The claims hold.\nVERDICT: PASS", success: "R1: PASS node --test\nR2: PASS node --test\nA1: PASS printed 3\nVERDICT: PASS" };
 
@@ -1369,6 +1369,38 @@ test("an iterative project runs as one milestone M1 the runtime writes: project_
     // plan.md is written after the commit that ends the project.
     await session.until("plan.md shows M1 done", async () => /\| done \|$/m.test(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8")));
     assert.match(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8"), /^\| M1 \| Print the sum of integer arguments \| Print the sum of integer arguments \| R1, R2 \| done \|$/m);
+  } finally { await session.close(); }
+});
+
+test("a review project: reviewers critique in parallel, the synthesizer owns only review.md and writes it, and the critic and auditor gates judge it before the project is done", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const session = await runnerSession(async (context: any) => {
+    const last = context.messages.at(-1), text = lastText(context), task = JSON.stringify(context.messages.find((message: any) => message.role === "user"));
+    if (!isOrchestrator(context)) {
+      if (gateOf(context)) return await turn(PASSING[gateOf(context)!]);
+      if (task.includes("Synthesize")) return last.role === "user" ? await turn("write", { path: ".teamwork/sum-cli/review.md", content: "# Review\n\n## Correctness\n- \"sums\" (line 3): ignores negatives\n" }) : await turn("wrote review.md");
+      return await turn("Correctness: \"sums\" at line 3 ignores negatives.");
+    }
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "Review", goal: "review.md critiques DESIGN.md", requirements: ["R1", "R2"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "parallel", tasks: [{ role: "reviewer", task: "Review DESIGN.md for correctness" }, { role: "reviewer", task: "Review DESIGN.md for risks" }] });
+    if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
+    if (text.includes("[teamwork report]") && !text.includes("wrote review.md")) return await turn("project_delegate", { mode: "single", tasks: [{ role: "synthesizer", task: "Synthesize the reviews into review.md", owns: ["DESIGN.md"] }] });
+    if (text.includes("[teamwork report]")) return await turn("project_milestone", { summary: "review.md written", evidence: "read review.md" });
+    return await turn("nothing to do");
+  }, { path: "review" });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    const state = await session.state(), review = agentJoin(session.repo, ".teamwork", "sum-cli", "review.md");
+    assert.match(await readFile(review, "utf8"), /^## Correctness\n- "sums" \(line 3\): ignores negatives$/m);
+    const [reviewers, synthesizer] = state.workflows.filter((item) => !item.gate);
+    assert.deepEqual([reviewers.mode, reviewers.tasks.map((task) => task.role)], ["parallel", ["reviewer", "reviewer"]]);
+    assert.deepEqual(synthesizer.tasks.map((task) => [task.role, task.owns]), [["synthesizer", [".teamwork/sum-cli/review.md"]]], "the synthesizer owns review.md alone, whatever owns it was given");
+    const gates = state.workflows.filter((item) => item.gate);
+    assert.deepEqual(gates.map((item) => item.tasks.map((task) => task.role)), [["critic", "auditor"], ["auditor"]], "no challenger: no code is under test");
+    for (const task of [...gates[0].tasks, gates[1].tasks[0]]) assert.ok(task.task.includes(`The project delivers ${review}`), `the ${task.role} is told where review.md is`);
+    assert.match(gates[0].tasks[1].task, /Check every claim of review\.md against the source document[\s\S]*VERDICT: PASS/);
+    assert.doesNotMatch(gates[0].tasks[0].task, /Write adversarial tests/);
   } finally { await session.close(); }
 });
 

@@ -28,7 +28,7 @@ test("validateBrief accepts a valid brief and names a duplicate id and a bad slu
 
 test("validateBrief requires a known execution path", () => {
   for (const path of EXECUTION_PATHS) assert.deepEqual(validateBrief(brief({ path })), [], path);
-  for (const path of [undefined, "", "swarm"]) assert.deepEqual(validateBrief(brief({ path: path as any })), [`path must be one of general, iterative, got ${JSON.stringify(path)}`]);
+  for (const path of [undefined, "", "swarm"]) assert.deepEqual(validateBrief(brief({ path: path as any })), [`path must be one of ${EXECUTION_PATHS.join(", ")}, got ${JSON.stringify(path)}`]);
 });
 
 test("PATHS describes each execution path by its id, with the roles it delegates to and its gates in order", () => {
@@ -37,13 +37,18 @@ test("PATHS describes each execution path by its id, with the roles it delegates
     const spec = PATHS[path];
     assert.equal(spec.id, path);
     for (const text of [spec.label, spec.bestFor, spec.signal]) assert.ok(text.trim(), `${path} has its docs text`);
-    for (const gate of spec.gates) assert.ok((spec.roles as readonly string[]).includes(gate), `${path}'s gate ${gate} is one of its roles`);
+    for (const gate of spec.gates) {
+      assert.ok((spec.roles as readonly string[]).includes(gate), `${path}'s gate ${gate} is one of its roles`);
+      assert.ok(spec.checks[gate]?.trim(), `${path} tells its ${gate} what to check`);
+    }
+    for (const role of spec.delegate.artifactOnly ?? []) assert.ok(spec.artifact && spec.roles.includes(role), `${path}'s ${role} writes its artifact`);
   }
   assert.equal(PATHS.general.signal, "the default");
   assert.deepEqual(PATHS.general.gates, ["critic", "challenger", "auditor"]);
   assert.deepEqual(PATHS.iterative.gates, PATHS.general.gates, "iterative keeps the general gates");
   assert.deepEqual([PATHS.general.plan, PATHS.general.delegate], ["orchestrator", { parallel: true }]);
   assert.deepEqual([PATHS.iterative.plan, PATHS.iterative.delegate], ["single", { parallel: false, writers: 1 }], "iterative is one milestone the runtime writes, one writer per workflow, never parallel");
+  assert.deepEqual([PATHS.review.gates, PATHS.review.artifact, PATHS.review.delegate.artifactOnly], [["critic", "auditor"], "review.md", ["synthesizer"]], "review has no challenger, and only its synthesizer writes review.md");
 });
 
 test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or no verdict fails closed", () => {

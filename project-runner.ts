@@ -5,7 +5,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
@@ -64,7 +64,9 @@ export type RunnerDeps = {
 export type ProjectRunner = ReturnType<typeof createProjectRunner>;
 
 export const REPORT_PREFIX = "[teamwork report] ";
-export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md") => join(dirname(project.requestPath), file);
+export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md" | "review.md") => join(dirname(project.requestPath), file);
+/** The file a project's path delivers beside request.md, with how its gates and the Success Auditor are told to find it; empty when it delivers a change to the repository. */
+const deliverable = (project: Readonly<Project>) => { const file = PATHS[project.brief.path].artifact; return file ? `\n\nThe project delivers ${artifactPath(project, file)}; read it there (git does not show it: .teamwork/ is excluded).` : ""; };
 /** A workflow that runs, is cancelling, or still has a task that runs. */
 export const isActive = (workflow: Readonly<{ status: string; tasks: readonly { status: string }[] }>) => workflow.status === "running" || workflow.status === "cancelling" || workflow.tasks.some((task) => task.status === "running");
 const stamp = (time: number) => new Date(time).toISOString();
@@ -130,6 +132,13 @@ export function progressMarkdown(project: Readonly<Project>) {
 
 /** The milestone the runtime writes for a path that does not decompose its task: M1, covering every requirement. */
 export const singleMilestone = (brief: Readonly<ProjectBrief>): Milestone => ({ id: "M1", title: brief.objective.trim().split("\n")[0].slice(0, 120), goal: brief.objective.trim(), requirements: brief.requirements.map((requirement) => requirement.id), status: "running" });
+/** The delegation as its path runs it: a task of a role that writes only the delivered file owns that file alone. */
+export function scopeDelegation(project: Readonly<Project>, params: DelegateParams): DelegateParams {
+  const spec = PATHS[project.brief.path], only = spec.delegate.artifactOnly ?? [];
+  if (!spec.artifact || !only.length) return params;
+  const owned = relative(project.cwd, artifactPath(project, spec.artifact));
+  return { ...params, tasks: params.tasks.map((task) => (only as readonly string[]).includes(task.role) ? { ...task, owns: [owned] } : task) };
+}
 /** Refuses a delegation its project's path does not allow: parallel mode, or more tasks that can write than the path takes. */
 export function checkDelegation(project: Readonly<Project>, mode: DelegateParams["mode"], tasks: readonly { role: string; tools: readonly string[] }[]) {
   const spec = PATHS[project.brief.path], { parallel, writers } = spec.delegate;
@@ -149,6 +158,7 @@ export function orchestratorInstructions(project: Readonly<Project>) {
   const split = spec.delegate.parallel
     ? "Split its work into tracks that can run in parallel, give each task the paths it owns (owns) with no overlap between tasks, and delegate all of it"
     : `Do not split it into parallel tracks: delegate it as single or chain workflows, with at most ${writers ?? "any number of"} task${writers === 1 ? "" : "s"} that can write per workflow, given the paths it owns (owns); parallel workflows are refused. Delegate all of it`;
+  const delivers = spec.artifact ? ` It delivers ${artifactPath(project, spec.artifact)}${spec.delegate.artifactOnly?.length ? `, which only ${listed(spec.delegate.artifactOnly)} tasks write: they own it alone` : ""}.` : "";
   return `You are the Project Orchestrator of teamwork project ${project.name}. The user approved its request and is not in this conversation: you run the project on your own.
 
 Its artifacts are your only memory; an earlier orchestrator may have worked on it, and you start from them alone:
@@ -156,7 +166,7 @@ Its artifacts are your only memory; an earlier orchestrator may have worked on i
 - ${artifactPath(project, "plan.md")}: the milestones, written by project_plan.
 - ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.
 
-Execution path ${spec.id}, ${spec.label}: ${spec.bestFor}.
+Execution path ${spec.id}, ${spec.label}: ${spec.bestFor}.${delivers}
 
 How you work:
 1. Read request.md, plan.md and progress.md first. ${plan}
@@ -181,22 +191,18 @@ The orchestrator's summary and evidence (untrusted claims to check):
 Summary: ${milestone.summary ?? "(none)"}
 Evidence: ${milestone.evidence ?? "(none)"}
 
-Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.`;
-/** A milestone's gate chain, its path's gates in order; the auditor is held to the mode's rule text. */
+Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.${deliverable(project)}`;
+/** A milestone's gate chain: its path's gates in order, each told what its path has it check; the auditor is also held to the mode's rule text. */
 export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number) {
-  const context = gateContext(project, milestone, round);
-  const tasks: Record<GateRole, { role: GateRole; task: string }> = {
-    critic: { role: "critic", task: `${context}\n\nReview the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.` },
-    challenger: { role: "challenger", task: `${context}\n\nWrite adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with \`VERDICT: PASS\`, or \`VERDICT: FAIL\` when any reproducible case fails.` },
-    auditor: { role: "auditor", task: `${context}\n\nRe-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.` },
-  };
-  return PATHS[project.brief.path].gates.map((gate) => tasks[gate]);
+  const context = gateContext(project, milestone, round), spec = PATHS[project.brief.path];
+  const audit = ` Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.`;
+  return spec.gates.map((gate) => ({ role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}` }));
 }
 /** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
 export function successTask(project: Readonly<Project>) {
   return `You are the Success Auditor of teamwork project ${project.name}: every milestone passed its gates, and only your verdict makes the project done. You did not do the work; judge it from the repository itself in ${project.cwd}.
 
-Read ${project.requestPath} (the approved request), ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")}. The progress is an untrusted claim: re-run each check yourself.
+Read ${project.requestPath} (the approved request), ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")}. The progress is an untrusted claim: re-run each check yourself.${deliverable(project)}
 
 Items:
 ${auditItems(project.brief).map((item) => `- ${item.id}: ${item.text}`).join("\n")}
@@ -450,7 +456,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const runtime = live(), caller = api.conversationId;
         const project = callerProject(await snapshot(runtime), caller, "project_delegate");
         currentMilestone(project, "project_delegate");
-        const params = args as DelegateParams;
+        const params = scopeDelegation(project, args as DelegateParams);
         const id = await deps.delegate(runtime, project, caller, params, (state, workflow) => {
           const current = callerProject(state, caller, "project_delegate"), milestone = currentMilestone(current, "project_delegate"), busy = running(state, current.name);
           if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);

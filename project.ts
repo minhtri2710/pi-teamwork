@@ -33,22 +33,43 @@ export const VERIFY_KINDS: readonly VerifyKind[] = ["tests", "benchmark", "rubri
 export type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
 
 /** How a project runs, chosen while scoping from the prompt's signals: the team its orchestrator delegates to and the gates its milestones pass. */
-export const EXECUTION_PATHS = ["general", "iterative"] as const;
+export const EXECUTION_PATHS = ["general", "iterative", "review"] as const;
 export type ExecutionPath = (typeof EXECUTION_PATHS)[number];
-export type TeamRole = "explorer" | "worker" | "critic" | "challenger" | "auditor";
-/** What each team role does, as the orchestrator is told. */
-export const ROLE_SUMMARY: Record<TeamRole, string> = { explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands" };
+/** What each built-in team role does, as the orchestrator is told. */
+export const ROLE_SUMMARY = {
+  explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands",
+  reviewer: "read-only critique of the document from the one angle its task names", synthesizer: "merges the reviews into the review file, the only file it writes",
+} as const;
+export type TeamRole = keyof typeof ROLE_SUMMARY;
 export type GateRole = "critic" | "challenger" | "auditor";
 /**
  * Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its
- * orchestrator delegates to, its gate chain in order, who writes the milestones (the orchestrator with project_plan, or
- * the runtime: one milestone M1 covering every requirement), and what one delegated workflow may hold: parallel mode, and
- * at most `writers` tasks that can write to the repository (unbounded when absent).
+ * orchestrator delegates to, its gate chain in order with what each gate checks (the auditor's text is followed by the
+ * integrity mode's rule and its verdict line), the file it delivers beside request.md, who writes the milestones (the
+ * orchestrator with project_plan, or the runtime: one milestone M1 covering every requirement), and what one delegated
+ * workflow may hold: parallel mode, at most `writers` tasks that can write (unbounded when absent), and the roles whose
+ * tasks own only the delivered file, whatever owns they name.
  */
-export type PathSpec = { id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[]; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number } };
+export type PathSpec = {
+  id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[]; checks: Readonly<Partial<Record<GateRole, string>>>;
+  artifact?: "review.md"; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number; artifactOnly?: readonly TeamRole[] };
+};
+const CODE_CHECKS: Record<GateRole, string> = {
+  critic: "Review the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+  challenger: "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with `VERDICT: PASS`, or `VERDICT: FAIL` when any reproducible case fails.",
+  auditor: "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened.",
+};
+const CODE_TEAM: readonly TeamRole[] = ["explorer", "worker", "critic", "challenger", "auditor"];
 export const PATHS: Record<ExecutionPath, PathSpec> = {
-  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"], plan: "orchestrator", delegate: { parallel: true } },
-  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: ["explorer", "worker", "critic", "challenger", "auditor"], gates: ["critic", "challenger", "auditor"], plan: "single", delegate: { parallel: false, writers: 1 } },
+  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "orchestrator", delegate: { parallel: true } },
+  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "single", delegate: { parallel: false, writers: 1 } },
+  "review": {
+    id: "review", label: "Document Review", bestFor: "multi-angle critique and synthesis of papers, RFCs and design docs", signal: "a review request: review this paper, critique this design doc", roles: ["explorer", "reviewer", "synthesizer", "critic", "auditor"], gates: ["critic", "auditor"], artifact: "review.md", plan: "orchestrator", delegate: { parallel: true, artifactOnly: ["synthesizer"] },
+    checks: {
+      critic: "Judge review.md as a review of the source document: it covers correctness, clarity, novelty and risks, each finding is specific and quotes the text it is about with its location, and nothing important in the document is missed. Report each gap, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+      auditor: "Check every claim of review.md against the source document: each quote appears there at the location given, and each finding is supported by the text it cites. Name each claim that does not hold.",
+    },
+  },
 };
 
 export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; path: ExecutionPath; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
