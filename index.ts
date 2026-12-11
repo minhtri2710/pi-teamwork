@@ -981,8 +981,10 @@ export default function (pi: ExtensionAPI) {
       }
       if (sessionStates.size === 0) guards()?.closed("teamwork");
       if (runtimeToFlush) await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
-      const done = await Promise.allSettled([closeDurableRuntime(ctx, "pi-teamwork"), releaseWorkerMcp(sessionHolder("pi-teamwork", ctx)), releaseWorkerCodemode(sessionHolder("pi-teamwork", ctx))]);
-      for (const item of done) if (item.status === "rejected") throw item.reason;
+      // The runtime closes first: its workers' tools use the MCP connections and the sandbox until it has.
+      const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, "pi-teamwork")]);
+      const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-teamwork", ctx)), releaseWorkerCodemode(sessionHolder("pi-teamwork", ctx))]);
+      for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
     } else if (runtimeToFlush) {
       await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
     }

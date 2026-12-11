@@ -811,6 +811,18 @@ test("a shutdown whose runtime fails to close still gives back the claims, and r
   assert.equal(holders(ctx), false);
 });
 
+test("a shutdown closes the runtime before it gives back the worker MCP and sandbox claims its workers use", async () => {
+  const { tools, on, ctx } = await fauxSession();
+  await tools.teamwork_define_role.execute("id", { name: "r6", instructions: "i" }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const close = runtime.harness.close.bind(runtime.harness);
+  let heldWhileClosing: boolean | undefined;
+  runtime.harness.close = async (context: any) => { await new Promise((resolve) => setTimeout(resolve, 20)); heldWhileClosing = holders(ctx); await close(context); };
+  await on.session_shutdown({ reason: "quit" }, ctx);
+  assert.equal(heldWhileClosing, true);
+  assert.equal(holders(ctx), false);
+});
+
 test("a transcript page whose newest entries have no text still offers the cursor to the older ones", async () => {
   const { tools, on, ctx, Workflows } = await fauxSession();
   const { defineEntry } = await import("@earendil-works/pi-durable");
