@@ -1592,6 +1592,34 @@ async function gateSession(answer: (gate: string, round: number) => any) {
 /** Waits for the project to end and for progress.md to show it: the file is written after the commit that ends it. */
 const ending = async (session: Awaited<ReturnType<typeof gateSession>>) => { await session.until("the project's end", async () => (await session.project()).status !== "running"); await session.until("the final progress.md", async () => /^## (Done|Failed)$/m.test(await session.progress())); };
 
+test("a passed gate whose next orchestrator cannot be started after the verdict is recorded fails the project instead of leaving it waiting", async () => {
+  let first: number | undefined;
+  const session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context);
+    if (gate) return await turn(PASSING[gate]);
+    const last = context.messages.at(-1);
+    if (last.role === "user" && lastText(context).includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js sums", evidence: "node --test passed" });
+    return await turn("nothing to do");
+  });
+  try {
+    const conversation = session.runtime.harness.conversation.bind(session.runtime.harness);
+    // The M2 orchestrator's first input cannot be admitted: its conversation is created in the commit that records M1's gate.
+    (session.runtime.harness as any).conversation = async (id: number, context: any) => {
+      const orchestrator = (await session.project()).orchestrator?.conversationId;
+      if (first !== undefined && id === orchestrator && id !== first) throw new Error("conversation store broke");
+      return await conversation(id as any, context);
+    };
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    first = (await session.project()).orchestrator!.conversationId;
+    await session.until("the project's end", async () => (await session.project()).status !== "running");
+    const project = await session.project();
+    assert.equal(project.status, "failed");
+    assert.match(project.error!, /The verdict of gate workflow \S+ was recorded, but acting on it failed: conversation store broke/);
+    assert.deepEqual(project.milestones!.map((milestone) => milestone.status), ["done", "running"], "the recorded verdict stands");
+  } finally { await session.close(); }
+});
+
 test("a gate that asks for changes sends its findings to the same orchestrator, the milestone stays running, and round 2 is accepted", async () => {
   const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "sum.js:3 ignores negative numbers\nVERDICT: REVISE" : PASSING[gate]);
   try {

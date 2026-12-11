@@ -426,11 +426,14 @@ export function createProjectRunner(deps: RunnerDeps) {
       return project?.status === "running" && project.orchestrator?.conversationId === owner && project.current === gate.milestone ? project as Project : undefined;
     };
     const project = matches(await snapshot(runtime)), round = project && judgeGate(project, workflow);
+    /** Set once the acting commit records the verdict: a failure after it is this call's own, not a verdict settled elsewhere. */
+    let acted = false;
     /** In the acting commit: refuses a verdict already acted on or no longer current, else marks it delivered and records its round. */
     const record = (state: WorkflowsState) => {
       const current = state.workflows.find((item) => item.id === workflow.id), project = matches(state);
       if (!current || current.notified || !project || !round) throw new Error(`Gate workflow ${workflow.id} is already settled or no longer current`);
       current.notified = true;
+      acted = true;
       const milestone = currentMilestone(project, "a gate");
       milestone.gates = [...(milestone.gates ?? []), round];
       return { project, milestone };
@@ -471,6 +474,9 @@ export function createProjectRunner(deps: RunnerDeps) {
       }
       deps.notify(runtime);
     } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      // Recorded, then a later step (its artifacts, the next orchestrator's first input) failed: the project would wait on input that never comes.
+      if (acted) return await fail(runtime, name, `The verdict of gate workflow ${workflow.id} was recorded, but acting on it failed: ${reason}`);
       // Already acted on, or no longer current: delivered unread. A current verdict that could not be acted on fails the project: closed.
       const stale = await runtime.harness.commit(async (tx) => {
         const state = await tx.doc(Workflows), current = state.workflows.find((item) => item.id === workflow.id);
@@ -478,7 +484,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         current.notified = true;
         return !matches(state);
       }, BACKGROUND_CONTEXT);
-      if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${error instanceof Error ? error.message : String(error)}`, owner);
+      if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${reason}`, owner);
     }
   }
   /** Admits each finished project workflow's report into its orchestrator, once; a report for an orchestrator that is no longer current, or a project that no longer runs, is marked delivered unread. */
