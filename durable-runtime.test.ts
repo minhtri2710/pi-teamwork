@@ -616,6 +616,19 @@ test("a chain step is told every earlier output, and teamwork_send continues a f
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+test("the worker owns its problem and the critic judges the original problem first, keeping its verdict contract", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  faux.setResponses([fauxAssistantMessage("did it"), fauxAssistantMessage("ok\nVERDICT: APPROVE")]);
+  await tools.teamwork_workflow.execute("id", { mode: "chain", tasks: [{ role: "worker", task: "do" }, { role: "critic", task: "check" }] }, undefined, undefined, ctx);
+  const [worker, critic] = (await workflows()).workflows[0]!.tasks.map((task) => task.instructions);
+  assert.match(worker!, /suggested fix as a proposal[\s\S]*read its error and change your approach[\s\S]*touched outside the paths you own/);
+  assert.match(critic!, /\(1\) does it solve the original problem[\s\S]*\(2\) did the framing[\s\S]*\(3\) real runtime bugs[\s\S]*risk note, not a reason to revise[\s\S]*`VERDICT: APPROVE` or `VERDICT: REVISE`/);
+  const guidelines = [...tools.teamwork_workflow.promptGuidelines, ...tools.teamwork_send.promptGuidelines].join("\n");
+  assert.match(guidelines, /problem, an observable done condition and the area it owns/);
+  assert.match(guidelines, /prefer teamwork_send[\s\S]*fresh critic/);
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
 test("worker text shown to the terminal loses its escape sequences but keeps its lines, in the result and the transcript", async () => {
   const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
   faux.setResponses([fauxAssistantMessage("first line\n\u001b[31msecond line\u0007\nthird line")]);
