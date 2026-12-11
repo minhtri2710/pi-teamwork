@@ -72,14 +72,22 @@ async function contentHash(path: string): Promise<string> {
     return createHash("sha1").update(data).digest("hex").slice(0, 16);
   } catch { return "-"; }
 }
+/** The paths of `git status --porcelain -z` output: `XY path`, and for a rename or copy the source as the next field, when there is one. */
+export function porcelainPaths(stdout: string): string[] {
+  const fields = stdout.split("\0"), paths: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].length <= 3) continue;
+    paths.push(fields[i].slice(3));
+    if (/[RC]/.test(fields[i].slice(0, 2)) && fields[i + 1]) paths.push(fields[++i]);
+  }
+  return paths;
+}
 /** The paths `git status` lists in `cwd`'s work tree, absolute and real, each with its content hash; undefined outside a git work tree. */
 export async function dirtySet(cwd: string): Promise<Record<string, string> | undefined> {
   let top: string;
   try { top = realPath((await git("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8" })).stdout.trim()); } catch { return undefined; }
   const { stdout } = await git("git", ["--no-optional-locks", "-C", top, "status", "--porcelain", "-uall", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const fields = stdout.split("\0"), paths: string[] = [];
-  // `XY path`, and for a rename or copy the source as the next field.
-  for (let i = 0; i < fields.length; i++) if (fields[i].length > 3) { paths.push(fields[i].slice(3)); if (/[RC]/.test(fields[i].slice(0, 2))) paths.push(fields[++i]); }
+  const paths = porcelainPaths(stdout);
   const set: Record<string, string> = {};
   await Promise.all(paths.map(async (path) => { set[join(top, path)] = await contentHash(join(top, path)); }));
   return set;

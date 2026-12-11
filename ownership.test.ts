@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedPaths, mayWrite, normalizeOwned, overlaps, ownershipConflicts, realPath } from "./ownership.ts";
+import { changedPaths, mayWrite, normalizeOwned, overlaps, ownershipConflicts, porcelainPaths, realPath } from "./ownership.ts";
 
 test("normalizeOwned keeps repo-relative files and directories, and refuses escapes, outside paths and globs", () => {
   assert.deepEqual(normalizeOwned("/repo", ["a.txt", "./src/", "src/x/../y.ts", "/repo/docs/", "a.txt"]), ["a.txt", "src/", "src/y.ts", "docs/"]);
@@ -46,6 +46,12 @@ test("mayWrite compares real paths: a symlink in an owned directory that points 
     assert.equal(mayWrite(join(repo, "src", "a.ts"), [join(root, "alias", "src/")], scratch), true, "an owned path given through a link resolves too");
     assert.equal(realPath(join(repo, "src", "out", "new", "deep.ts")), join(realpathSync(outside), "new", "deep.ts"));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("porcelainPaths reads a rename's source from the next field, and a rename cut off before its source names only the target", () => {
+  assert.deepEqual(porcelainPaths("R  new.txt\0old.txt\0 M a.txt\0?? b.txt\0"), ["new.txt", "old.txt", "a.txt", "b.txt"]);
+  assert.deepEqual(porcelainPaths(" M a.txt\0R  new.txt"), ["a.txt", "new.txt"]);
+  assert.deepEqual(porcelainPaths(" M a.txt\0C  copy.txt\0"), ["a.txt", "copy.txt"]);
 });
 
 test("changedPaths lists every path whose content differs between two dirty sets", () => {
