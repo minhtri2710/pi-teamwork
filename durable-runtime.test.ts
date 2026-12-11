@@ -433,6 +433,44 @@ test("after a reload only the newest module instance starts workers and watches 
   register(older);
 });
 
+test("a post whose commit to one peer failed is stored and sent as its own message to the next, not as a later post that took its number", async () => {
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const gates: (() => void)[] = [];
+  let started = 0;
+  // The first turn of each worker holds it running; a steered turn after it answers at once.
+  const respond = async () => { if (++started <= 3) await new Promise<void>((resolve) => gates.push(resolve)); return fauxAssistantMessage("done"); };
+  faux.setResponses([respond, respond, respond, respond, respond, respond] as any);
+  const run = await tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, async: true, tasks: [{ role: "explorer", task: "a" }, { role: "explorer", task: "b" }, { role: "explorer", task: "c" }] }, undefined, undefined, ctx);
+  const id = run.details.workflowId as string;
+  while (started < 3) await new Promise((resolve) => setTimeout(resolve, 10));
+  const { Workflows } = await import("./index.ts");
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const jobs = (await workflows()).jobs.filter((job) => job.workflowId === id).sort((a, b) => a.taskIndex - b.taskIndex);
+  const conversation = runtime.harness.conversation.bind(runtime.harness);
+  // explorer-2's commit runs the post's change, then is lost; meanwhile explorer-3 posts and takes #1.
+  (runtime.harness as any).conversation = async (conversationId: number, context: any) => {
+    const found = await conversation(conversationId as any, context);
+    if (conversationId !== jobs[1].conversationId || !found) return found;
+    let ran = false;
+    const commit = async (fn: any, c: any) => {
+      await found.commit(async (tx: any) => { await fn(tx); ran = true; throw new Error("commit lost"); }, c).catch(() => {});
+      assert.ok(ran, "the post's change ran in the lost commit");
+      await runtime.harness.commit(async (tx) => { const live = (await tx.doc(Workflows)).workflows.find((item) => item.id === id)!; live.messages = [...(live.messages ?? []), { seq: 1, from: "explorer-3", to: "explorer-1", text: "theirs", timestamp: 1 }]; }, BACKGROUND_CONTEXT);
+      throw new Error("commit lost");
+    };
+    return new Proxy(found, { get: (target, key) => key === "commit" ? commit : typeof (target as any)[key] === "function" ? (target as any)[key].bind(target) : (target as any)[key] });
+  };
+  try {
+    const result = await (runtime as any).messaging.tool.execute({ action: "post", to: "all", text: "mine" }, { conversationId: jobs[0].conversationId, now: () => 2 }, {});
+    assert.equal(result.output[0].text, "Sent #2 to explorer-3; not reached: explorer-2.");
+    assert.deepEqual((await workflows()).workflows.find((item) => item.id === id)!.messages!.map((message) => [message.seq, message.from, message.text]), [[1, "explorer-3", "theirs"], [2, "explorer-1", "mine"]]);
+  } finally {
+    (runtime.harness as any).conversation = conversation;
+    while ((await workflows()).workflows.find((item) => item.id === id)!.status === "running") { gates.splice(0).forEach((open) => open()); await new Promise((resolve) => setTimeout(resolve, 10)); }
+    await closeDurableRuntime(ctx, "pi-teamwork");
+  }
+});
+
 test("a lock left by a Pi that exited is reclaimed", async () => {
   const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

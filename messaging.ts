@@ -63,7 +63,8 @@ async function peerMessage(Workflows: WorkflowsDoc, ref: Messaging["ref"], calle
     const conversation = peer ? await runtime.harness.conversation(peer.conversationId as ConversationId, BACKGROUND_CONTEXT) : undefined;
     try {
       if (!peer || !conversation) throw new Error("Peer " + names[index] + " has no conversation");
-      await conversation.commit(async (tx) => {
+      // Assigned once the commit is in: a retried or failed attempt leaves no message behind for the next recipient to match.
+      sent = await conversation.commit(async (tx) => {
         const current = await tx.doc(Workflows);
         const live = current.workflows.find((item) => item.id === workflow.id);
         if (live?.status !== "running" || current.jobs.find((job) => job.id === peer.id)?.status !== "running") throw new Error("Peer " + names[index] + " is no longer running");
@@ -74,7 +75,7 @@ async function peerMessage(Workflows: WorkflowsDoc, ref: Messaging["ref"], calle
         await conversation.admit(tx, { type: "input", content: peerLine(message), whenBusy: "steer", whenIdle: "reject" });
         // Assigned first, then read back: a push on the array just assigned would bypass the document's change tracking.
         if (!stored) { live.messages ??= []; live.messages.push(message); }
-        sent = message;
+        return { ...message };
       }, BACKGROUND_CONTEXT);
       reached.push(names[index]);
     } catch (error) {
