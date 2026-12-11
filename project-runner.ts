@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -16,7 +17,7 @@ import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
 
-export const ThinkingSchema = Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
+export const ThinkingSchema = Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
 export const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });
 /** One task of a workflow, as teamwork_workflow and project_delegate take it. */
 export const WorkTaskSchema = Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
