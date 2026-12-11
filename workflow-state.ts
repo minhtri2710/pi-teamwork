@@ -1,3 +1,5 @@
+import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
+
 /** `startedAt` and `endedAt` are epoch milliseconds; a task that never started has neither, and an unfinished one has no `endedAt`. */
 export type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string };
 export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; startedAt?: number; error?: string };
@@ -85,12 +87,6 @@ export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s
 export const taskNames = (tasks: readonly { role: string }[]) => tasks.map((task, index) => tasks.filter((other) => other.role === task.role).length > 1 ? `${task.role} #${tasks.slice(0, index).filter((other) => other.role === task.role).length + 1}` : task.role);
 /** A workflow's roles, each once in the order they first appear, with a `×n` when a role has several tasks: `explorer, worker ×2`. */
 export const rolesSummary = (tasks: readonly { role: string }[]) => [...new Set(tasks.map((task) => task.role))].map((role) => { const count = tasks.filter((task) => task.role === role).length; return count > 1 ? `${role} ×${count}` : role; }).join(", ");
-/** A duration for a status line: `45s`, `3m12s`, `1h05m`. */
-export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
-  if (h) return `${h}h${String(m).padStart(2, "0")}m`;
-  return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
-}
 /** The parts of the checklist that take their own colour; `paint` wraps one whole segment of a line. */
 export type ChecklistKind = "header" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "more";
 export type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; project?: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] };

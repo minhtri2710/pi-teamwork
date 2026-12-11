@@ -14,7 +14,7 @@ import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
-import { plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
+import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, JUDGMENT, NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -24,7 +24,7 @@ import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRu
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { assistantText, builtInTools, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
-import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, formatElapsed, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
+import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";

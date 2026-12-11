@@ -1,7 +1,8 @@
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { DetailLine } from "./pane.ts";
 import { ACCEPTED, artifactPath, isActive, MAX_GATE_ROUNDS, milestonePosition, projectProgress, type GateRound, type GateTag, type Milestone, type Project } from "./project-runner.ts";
-import { formatElapsed, MARK } from "./workflow-state.ts";
+import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
+import { MARK } from "./workflow-state.ts";
 
 /** A workflow as the project views read it. */
 export type ProjectWorkflow = { id: string; project?: string; gate?: GateTag; status: string; tasks: readonly { status: string }[] };
