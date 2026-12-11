@@ -148,10 +148,14 @@ export function parseVerdict(text: string | undefined, [pass, fail]: readonly [s
   return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
 }
 
-/** Each item's `ID: PASS` or `ID: FAIL` from an audit's per-item lines (the last line naming it wins), `missing` for one it skipped. */
+/**
+ * Each item's `ID: PASS` or `ID: FAIL` from an audit's per-item lines, `missing` for one it skipped: the last line naming it
+ * wins, and on that line the last verdict token (`FAIL at first, PASS after a re-run` is a PASS). Upper case only: prose such
+ * as "does not pass" is no verdict.
+ */
 export function parseItems(text: string | undefined, ids: readonly string[]): { id: string; verdict: string }[] {
   const lines = (text ?? "").split("\n");
-  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id}\\b[^\\n]*?\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
+  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id}\\b.*\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
 }
 
 /** One line of a table cell: pipes escaped, line breaks folded. */

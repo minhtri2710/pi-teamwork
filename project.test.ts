@@ -99,6 +99,7 @@ test("parseItems takes each item's last PASS or FAIL line and marks a skipped on
   const text = "R1: PASS, node --test passed\n| R2 | FAIL | exits 0 |\nR10: PASS\nA1: FAIL\n**A1**: PASS after a re-run";
   assert.deepEqual(parseItems(text, ["R1", "R2", "R3", "A1"]), [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }, { id: "R3", verdict: "missing" }, { id: "A1", verdict: "PASS" }]);
   assert.deepEqual(parseItems("R1: the tests pass", ["R1"]), [{ id: "R1", verdict: "missing" }], "only an upper-case PASS or FAIL counts");
+  assert.deepEqual(parseItems("R1: FAIL on the first run, PASS after the fix\nR2: PASS until the edge case, then FAIL", ["R1", "R2"]), [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }], "on a line the last verdict wins");
 });
 
 test("requestMarkdown lists every requirement with its check, the acceptance checklist and the mode's rule", () => {
