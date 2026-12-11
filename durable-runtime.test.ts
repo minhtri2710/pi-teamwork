@@ -823,6 +823,20 @@ test("a shutdown closes the runtime before it gives back the worker MCP and sand
   assert.equal(holders(ctx), false);
 });
 
+test("quitting one session leaves the instance starting the workers of another", async () => {
+  const { tools, on, ctx, workflows } = await fauxSession();
+  const other = { ...ctx, ...context(`memory-${crypto.randomUUID()}`) };
+  await tools.teamwork_define_role.execute("id", { name: "r7", instructions: "i" }, undefined, undefined, ctx);
+  await tools.teamwork_define_role.execute("id", { name: "r7", instructions: "i" }, undefined, undefined, other);
+  await on.session_shutdown({ reason: "quit" }, other);
+  try {
+    const started = await tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "r7", task: "t" }] }, undefined, undefined, ctx);
+    const task = async () => (await workflows()).workflows.find((item) => item.id === started.details.workflowId)!.tasks[0].status;
+    for (let i = 0; i < 150 && await task() === "pending"; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.notEqual(await task(), "pending", "the remaining session's worker started");
+  } finally { await on.session_shutdown({ reason: "quit" }, ctx); }
+});
+
 test("a transcript page whose newest entries have no text still offers the cursor to the older ones", async () => {
   const { tools, on, ctx, Workflows } = await fauxSession();
   const { defineEntry } = await import("@earendil-works/pi-durable");

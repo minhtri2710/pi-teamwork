@@ -969,7 +969,8 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", async (event, ctx) => {
     const sid = ctx?.sessionManager?.getSessionId?.();
-    instance.retired = true;
+    // A reload hands every session to the next instance; a quit of one session leaves this instance driving the others.
+    if (event.reason === "reload" || !sid || ![...sessionStates.keys()].some((key) => key !== sid)) instance.retired = true;
     if (sid) stopStatusOf(sid, ctx?.hasUI ? ctx.ui : undefined);
     else for (const key of [...sessionStates.keys()]) stopStatusOf(key, ctx?.hasUI ? ctx.ui : undefined);
     const s = sid ? sessionStates.get(sid) : undefined;
