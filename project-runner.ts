@@ -332,8 +332,11 @@ export function createProjectRunner(deps: RunnerDeps) {
     await Promise.all([writeFile(artifactPath(project, "plan.md"), planMarkdown(project)), writeFile(artifactPath(project, "progress.md"), progressMarkdown(project))]);
   });
 
-  /** Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's orchestrator. */
-  async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void) {
+  /**
+   * Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's
+   * orchestrator. `committed` runs once that commit resolves, before the artifacts and the first input.
+   */
+  async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void, committed?: () => void) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
     const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(builtInTools(["read", "grep", "find", "bash"])), extraTools: tools });
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
@@ -342,6 +345,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       change(state, current);
       current.orchestrator = { conversationId, ...(current.current ? { milestone: current.current } : {}) };
     } }, BACKGROUND_CONTEXT);
+    committed?.();
     await writeArtifacts(runtime, project.name);
     await kick(runtime, project.name);
     return conversation.id as number;
@@ -427,14 +431,13 @@ export function createProjectRunner(deps: RunnerDeps) {
       return project?.status === "running" && project.orchestrator?.conversationId === owner && project.current === gate.milestone ? project as Project : undefined;
     };
     const project = matches(await snapshot(runtime)), round = project && judgeGate(project, workflow);
-    /** Set once the acting commit records the verdict: a failure after it is this call's own, not a verdict settled elsewhere. */
+    /** Set once the acting commit has resolved: a failure after it is this call's own, not a verdict settled elsewhere. A commit that throws, record() having run in it or not, recorded nothing. */
     let acted = false;
     /** In the acting commit: refuses a verdict already acted on or no longer current, else marks it delivered and records its round. */
     const record = (state: WorkflowsState) => {
       const current = state.workflows.find((item) => item.id === workflow.id), project = matches(state);
       if (!current || current.notified || !project || !round) throw new Error(`Gate workflow ${workflow.id} is already settled or no longer current`);
       current.notified = true;
-      acted = true;
       const milestone = currentMilestone(project, "a gate");
       milestone.gates = [...(milestone.gates ?? []), round];
       return { project, milestone };
@@ -447,9 +450,10 @@ export function createProjectRunner(deps: RunnerDeps) {
           const { project, milestone } = record(state), upcoming = project.milestones![project.milestones!.indexOf(milestone) + 1];
           Object.assign(milestone, { status: "done", endedAt: Date.now() });
           upcoming.status = "running"; project.current = upcoming.id;
-        });
+        }, () => { acted = true; });
       } else if (round.pass && !gate.success) {
         await deps.delegate(runtime, project, owner!, { mode: "single", tasks: [{ role: "auditor", task: successTask(project) }] }, (state) => { record(state); }, { milestone: gate.milestone, round: gate.round, success: true });
+        acted = true;
         await writeArtifacts(runtime, name);
       } else if (round.pass || round.round >= MAX_GATE_ROUNDS) {
         await runtime.harness.commit(async (tx) => {
@@ -458,6 +462,7 @@ export function createProjectRunner(deps: RunnerDeps) {
           else { project.status = "failed"; project.error = `${gate.milestone} failed ${gate.success ? "the Success Auditor" : "its gates"} in round ${round.round}, the last of ${MAX_GATE_ROUNDS}: ${verdictLine(round)}`; }
           project.endedAt = now;
         }, BACKGROUND_CONTEXT);
+        acted = true;
         await writeArtifacts(runtime, name);
       } else {
         const conversation = await runtime.harness.conversation(owner as ConversationId, BACKGROUND_CONTEXT);
@@ -470,6 +475,7 @@ export function createProjectRunner(deps: RunnerDeps) {
           project.orchestrator!.submissionId = id; project.orchestrator!.nudges = 0;
           return id;
         }, BACKGROUND_CONTEXT);
+        acted = true;
         await writeArtifacts(runtime, name);
         void watch(runtime, name, owner!, id);
       }

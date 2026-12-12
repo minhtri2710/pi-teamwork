@@ -1633,6 +1633,34 @@ test("a passed gate whose next orchestrator cannot be started after the verdict 
   } finally { await session.close(); }
 });
 
+test("a passed gate whose acting commit fails after recording the verdict in it fails the project as not acted on: the rolled-back verdict is not reported recorded", async () => {
+  let first: number | undefined;
+  const session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context);
+    if (gate) return await turn(PASSING[gate]);
+    const last = context.messages.at(-1);
+    if (last.role === "user" && lastText(context).includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js sums", evidence: "node --test passed" });
+    return await turn("nothing to do");
+  });
+  try {
+    const create = session.runtime.harness.createConversation.bind(session.runtime.harness);
+    // The M2 orchestrator's creating commit records M1's gate, then throws: the commit rolls back.
+    (session.runtime.harness as any).createConversation = async (options: any, context: any) => {
+      if (first === undefined || !JSON.stringify(options.agent).includes("Project Orchestrator")) return await create(options, context);
+      return await create({ ...options, init: async (tx: any, id: any) => { await options.init(tx, id); throw new Error("commit broke"); } }, context);
+    };
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    first = (await session.project()).orchestrator!.conversationId;
+    await session.until("the project's end", async () => (await session.project()).status !== "running");
+    const project = await session.project();
+    assert.equal(project.status, "failed");
+    assert.match(project.error!, /The verdict of gate workflow \S+ could not be acted on: commit broke/);
+    assert.deepEqual(project.milestones!.map((milestone) => milestone.status), ["running", "pending"], "the verdict was not recorded");
+    assert.equal(project.orchestrator!.conversationId, first);
+  } finally { await session.close(); }
+});
+
 test("a gate that asks for changes sends its findings to the same orchestrator, the milestone stays running, and round 2 is accepted", async () => {
   const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "sum.js:3 ignores negative numbers\nVERDICT: REVISE" : PASSING[gate]);
   try {
