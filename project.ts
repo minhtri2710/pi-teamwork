@@ -155,7 +155,7 @@ export function parseVerdict(text: string | undefined, [pass, fail]: readonly [s
  */
 export function parseItems(text: string | undefined, ids: readonly string[]): { id: string; verdict: string }[] {
   const lines = (text ?? "").split("\n");
-  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id}\\b.*\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
+  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
 }
 
 /** One line of a table cell: pipes escaped, line breaks folded. */
