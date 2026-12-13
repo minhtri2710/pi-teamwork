@@ -33,6 +33,8 @@ import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownership
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
 import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
+/** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
+const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview." } };
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
@@ -807,7 +809,7 @@ export default function (pi: ExtensionAPI) {
     for (const [sid, s] of sessionStates) if (s.runtime === runtime) void deliverAsync(sid, runtime);
   };
   delivery.flushUsage = (runtime) => flushDurableUsage(runtime, pi, "teamwork");
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema, prepareArguments: parseJsonStringArguments(RoleSchema),
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(params.name)) throw new Error("Role names must use letters, digits, _ or -");
@@ -823,7 +825,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `Defined teamwork role ${params.name}.` }], details: { name: params.name, tools } };
     },
   });
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
     promptGuidelines: ["Built-in roles: explorer (read-only exploration with file:line evidence), worker (owns its problem and implements it in its owned paths), critic (read-only review of whether the change solves the original problem, ending VERDICT: APPROVE or REVISE), challenger (adversarial tests in its scratch directory, never edits the code under test, ends VERDICT: PASS or FAIL), auditor (re-runs claimed commands, ends VERDICT: PASS or FAIL), reviewer (read-only critique of a document from one named angle, findings with quotes and locations), synthesizer (merges reviews into one review file, the only file it should own), prover (writes a proof step by step), verifier (checks each step and searches for counterexamples in its scratch directory, never edits the proof, ends VERDICT: PASS or FAIL), judge (read-only ranking of candidate proofs, ends RANKING: a > b > ...).", "Write each task as the problem, an observable done condition and the area it owns (owns), not a step-by-step recipe; mark any suggested fix as a proposal the worker weighs.", "For a fix or follow-up to a finished worker, prefer teamwork_send so the same worker continues with its context; for an independent review, start a fresh critic task rather than asking the worker or an earlier reviewer.", "Use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done. A task may set tools to give a worker exactly what it needs, e.g. add mcp__<server>__* for a whole MCP server.", "Workers of a parallel workflow can message each other with teamwork_message while they run.", DELEGATION_ROUTING],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
@@ -831,7 +833,7 @@ export default function (pi: ExtensionAPI) {
       return await launch(runtime, workflow, trees, signal, onUpdate);
     },
   });
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_send", label: "Teamwork Send", description: "Send a follow-up message to a worker that has finished, in its own conversation with its history, model and directory. Waits for its answer like a single workflow.", parameters: SendSchema,
     promptGuidelines: ["Use teamwork_send to continue the same worker for fixes and follow-ups, stating the problem and the observable done condition; mark any suggested fix as a proposal. For an independent review, start a fresh critic with teamwork_workflow instead."],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
@@ -847,7 +849,7 @@ export default function (pi: ExtensionAPI) {
       return await launch(runtime, workflow, [], signal, onUpdate);
     },
   });
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_transcript", label: "Teamwork Transcript", description: "Read a worker's conversation: messages, tool calls, guard notes and a [system] line for each prompt or tool change, newest page last. Pass beforeEntryId from the previous page to read further back, or entryId to show one entry in full (a [system] entry's whole prompt and tool descriptions).", parameters: TranscriptSchema, annotations: { readOnlyHint: true },
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown job ${params.jobId}`);
@@ -869,7 +871,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `${text || "No transcript entries."}${page.next && page.items.length ? `\n(older entries: beforeEntryId=${page.items.at(-1)!.id})` : ""}` }], details: { jobId: job.id, entries } };
     },
   });
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_status", label: "Teamwork Status", description: "Report what durable teamwork workflows are doing now: each task's status, a command parked on approval, the last tool call and activity time, the queue, and uncommitted changes left by stopped workers. Use it instead of waiting blind or reading the database.", parameters: StatusSchema, annotations: { readOnlyHint: true },
     promptGuidelines: ["Call teamwork_status instead of polling or reading workflow storage directly."],
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
@@ -877,7 +879,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: await workflowStatus(await openRuntime(ctx), params.workflowId) }], details: {} };
     },
   });
-  pi.registerTool({
+  pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
     promptGuidelines: ["Call teamwork_project propose only after the /teamwork scoping interview, with what the user answered. Specify what, not how: requirements, checks and acceptance criteria state outcomes, not a design."],
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
