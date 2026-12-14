@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { openTeamworkPane, type PaneWorkflow } from "./pane.ts";
 
 const DOWN = "\u001b[B", PAGE_DOWN = "\u001b[6~", ESC = "\u001b";
@@ -31,7 +31,7 @@ test("the pane lists workflows, follows pushed changes, answers the selected one
       let closed = false;
       await tick();
       const screen = pane.render(100).join("\n");
-      assert.match(screen, /Teamwork · 1 running · 2 total · 2 awaiting approval/);
+      assert.match(screen, /Teamwork · 1 running · 2 waiting ─/);
       assert.match(screen, /teamwork:7 waits: git push/);
       assert.match(screen, /a\/d allow\/deny/);
       // A closed frame: every row starts and ends on a border.
@@ -160,7 +160,7 @@ test("the pane shows the empty state once every workflow is gone, instead of the
       changed!();
       await tick();
       const screen = pane.render(100).join("\n");
-      assert.match(screen, /Teamwork · 0 running · 0 total/);
+      assert.match(screen, /Teamwork · 0 running ─/);
       assert.match(screen, /No teamwork workflows\./);
       assert.doesNotMatch(screen, /w1/);
       assert.doesNotMatch(screen, /x cancel/);
@@ -218,3 +218,75 @@ test("PageDown over a parked command moves by the rows the pane shows, so no lin
   };
   await openTeamworkPane({ mode: "tui", ui } as any, source);
 });
+
+test("a detail line wider than the pane wraps inside its frame instead of being cut", async () => {
+  initTheme();
+  const reason = "cargo fetch fails because the sandbox denies network access to crates.io and every mirror it knows";
+  const source = {
+    load: async () => [{ id: "project:sum-cli", title: "sum-cli  M2/2 · blocked", mark: "!", cwd: "/r", active: false, parked: [] }],
+    subscribe: () => () => {},
+    detail: async () => [
+      { kind: "warning" as const, text: `Blocked  ${reason}` },
+      { kind: "running" as const, text: "  ● M2 Errors · round 1/3 · critic REVISE, challenger FAIL, auditor FAIL", dim: "job abcdef" },
+    ],
+    cancel: async () => {},
+  };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        const screen: string[] = pane.render(60);
+        for (const line of screen) { assert.equal(visibleWidth(line), 60); assert.match(line, /^[╭│├╰].*[╮│┤╯]$/); }
+        const body = screen.map((line) => line.slice(2, -2).trimEnd());
+        const start = body.findIndex((line) => line.startsWith("Blocked  "));
+        // Every word of the reason is on screen, in order, over more than one row; none is cut with an ellipsis.
+        const rows = body.slice(start, body.findIndex((line, index) => index > start && line.startsWith("  ●")));
+        assert.ok(rows.length > 1);
+        assert.equal(rows.join(" ").replace(/\s+/g, " "), `Blocked ${reason}`);
+        assert.doesNotMatch(screen.join("\n"), /…/);
+        // A wrapped row keeps its indent, and the dim job id still shows.
+        const milestone = body.slice(body.findIndex((line) => line.startsWith("  ● M2")));
+        assert.match(milestone[1]!, /^ {2}\S/);
+        assert.match(milestone.slice(0, 3).join(" "), /auditor FAIL +job abcdef/);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});
+
+test("a project's workflows are indented under it, and the title counts neither a running workflow nor a parked call twice", async () => {
+  initTheme();
+  const push = { taskId: 7, command: "git push" };
+  const workflows: PaneWorkflow[] = [
+    { id: "project:sum-cli", title: "sum-cli  M2/4 · running", mark: "●", cwd: "/r", active: true, parked: [push] },
+    { id: "3e7f8967", project: "sum-cli", title: "3e7f8967  gates M2 r1 · 42s", mark: "●", cwd: "/r", active: true, parked: [push] },
+    { id: "b3403cb7", project: "sum-cli", title: "b3403cb7  delegate · 3m10s", mark: "✓", cwd: "/r", active: false, parked: [] },
+    { id: "w9", title: "w9 single 0/1 · worker · 5s", mark: "●", cwd: "/x", active: true, parked: [] },
+  ];
+  const decided: unknown[] = [];
+  const source = { load: async () => workflows, subscribe: () => () => {}, detail: async (id: string) => [{ kind: "detail" as const, text: id }], decide: async (taskId: number, allow: boolean) => { decided.push([taskId, allow]); return "delivered"; }, cancel: async () => {} };
+  const ui = {
+    notify: () => {},
+    custom: async (factory: Function) => {
+      const pane = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
+      try {
+        await tick();
+        const screen: string[] = pane.render(60);
+        assert.match(screen[0]!, /Teamwork · 2 running · 1 waiting ─/);
+        assert.deepEqual(screen.slice(1, 5).map((line) => line.slice(2, -2).trimEnd()), [
+          "→ ! sum-cli  M2/4 · running",
+          "    ↳ ! 3e7f8967  gates M2 r1 · 42s",
+          "    ↳ ✓ b3403cb7  delegate · 3m10s",
+          "  ● w9 single 0/1 · worker · 5s",
+        ]);
+        // The running workflow's parked call is answered on its project's row.
+        pane.handleInput("d");
+        assert.deepEqual(decided, [[7, false]]);
+      } finally { pane.dispose(); }
+    },
+  };
+  await openTeamworkPane({ mode: "tui", ui } as any, source);
+});
+

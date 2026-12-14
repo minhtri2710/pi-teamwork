@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { replaceControlCharacters, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { openApprovalPane, type PaneRow } from "@minhtri2710/pi-durable-shared/approval-pane";
 
 /** The parts of a workflow's detail that take their own colour: the pane paints a line by its kind, the model reads it plain. */
@@ -11,7 +11,7 @@ export const plainDetail = (lines: readonly DetailLine[]) => lines.map((line) =>
 
 /** The id prefix of a project's row: `project:<name>`. Its stop stops the project, not one workflow. */
 export const PROJECT_ROW = "project:";
-export type PaneWorkflow = Omit<PaneRow, "label"> & { title: string; /** The row's status mark; a parked call shows `!` instead. */ mark: string; /** Shown dim on the rule above the detail. */ cwd: string };
+export type PaneWorkflow = Omit<PaneRow, "label"> & { title: string; /** The row's status mark; a parked call shows `!` instead. */ mark: string; /** Shown dim on the rule above the detail. */ cwd: string; /** Set on a workflow listed under its project's row: the project's name. */ project?: string };
 export type PaneSource = {
   load(): Promise<PaneWorkflow[]>;
   /** Calls `listener` when workflows or their parked calls change; returns the unsubscribe. */
@@ -26,6 +26,28 @@ export type PaneSource = {
 
 const COLORS: Record<DetailKind, string> = { header: "accent", error: "error", running: "accent", done: "success", failed: "error", aborted: "muted", pending: "muted", approval: "warning", detail: "dim", warning: "warning", section: "muted" };
 const RULE_CWD = 40;
+
+/** A detail line wrapped to `width`: continuation rows keep the line's indent, and its dim part follows on the last row when it fits. */
+function wrapLine(line: DetailLine, width: number, paint: (color: string, text: string) => string): string[] {
+  const indent = Math.min(/^ */.exec(line.text)![0].length, width - 1), pad = " ".repeat(indent);
+  const wrap = (text: string) => wrapTextWithAnsi(text, Math.max(1, width - indent)).map((part) => pad + part.trimStart());
+  const rows = wrap(line.text.slice(indent));
+  const painted = rows.map((row) => paint(COLORS[line.kind], row));
+  if (!line.dim) return painted;
+  if (visibleWidth(rows.at(-1)! + "  " + line.dim) <= width) painted[painted.length - 1] += paint("dim", "  " + line.dim);
+  else painted.push(...wrap(line.dim).map((row) => paint("dim", row)));
+  return painted;
+}
+/**
+ * The title counts each thing once: a running project's own workflows are not counted beside it, nor a parked call shown
+ * on two rows. It names no row totals, which the list shows, so it fits the pane's narrowest width uncut.
+ */
+export function paneTitle(rows: readonly PaneWorkflow[]) {
+  const running = new Set(rows.filter((row) => row.active && row.id.startsWith(PROJECT_ROW)).map((row) => row.id.slice(PROJECT_ROW.length)));
+  const active = rows.filter((row) => row.active && !(row.project && running.has(row.project))).length;
+  const waiting = new Set(rows.flatMap((row) => row.parked.map((call) => call.taskId))).size;
+  return ["Teamwork", active + " running", ...(waiting ? [waiting + " waiting"] : [])].join(" · ");
+}
 /** How often an active workflow's detail is read again for what no commit records. */
 const DETAIL_REFRESH_MS = 5_000;
 
@@ -37,14 +59,14 @@ export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
   // The shared pane keeps a detail as text; the lines with their kinds are kept here, for the body to paint.
   const detailOf = new Map<string, DetailLine[]>();
   let latest: PaneWorkflow[] = [], refresh: (() => void) | undefined;
-  return openApprovalPane<PaneWorkflow[], PaneRow & { cwd: string }>(ctx, {
+  return openApprovalPane<PaneWorkflow[], PaneRow & PaneWorkflow>(ctx, {
     host: "teamwork",
     noun: "workflow",
     listRows: 5,
     nonInteractive: "The teamwork pane requires interactive mode; use /teamwork status.",
     emptyNotice: "No teamwork workflows.",
     load: async () => (latest = await source.load()),
-    rows: (workflows) => workflows.map((workflow) => ({ ...workflow, label: `${workflow.parked.length ? "!" : workflow.mark} ${workflow.title}` })),
+    rows: (workflows) => workflows.map((workflow) => ({ ...workflow, label: `${workflow.project ? "  ↳ " : ""}${workflow.parked.length ? "!" : workflow.mark} ${workflow.title}` })),
     // A workflow or parked-call change also reads the open detail again, as it is built from them.
     subscribe: (listener) => {
       const unsubscribe = source.subscribe(() => { listener(); refresh?.(); });
@@ -77,13 +99,14 @@ export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
       acting: (row) => row.id.startsWith(PROJECT_ROW) ? `Stopping project ${row.id.slice(PROJECT_ROW.length)}` : `Cancelling ${row.id}`,
       run: (id) => source.cancel(id),
     },
-    title: (_view, rows, waiting) => { const projects = rows.filter((row) => row.id.startsWith(PROJECT_ROW)).length; return `Teamwork · ${rows.filter((row) => row.active).length} running · ${rows.length} total${projects ? ` · ${projects} project${projects === 1 ? "" : "s"}, ${rows.length - projects} workflow${rows.length - projects === 1 ? "" : "s"}` : ""}${waiting ? ` · ${waiting} awaiting approval` : ""}`; },
+    title: (_view, rows) => paneTitle(rows),
     rule: (current) => { const cwd = replaceControlCharacters(current?.cwd ?? ""); return cwd.length > RULE_CWD ? `…${cwd.slice(-(RULE_CWD - 1))}` : cwd; },
-    body: ({ current, detail, theme }) => {
+    body: ({ current, detail, width, theme }) => {
       if (!current) return [theme.fg("dim", "No teamwork workflows.")];
       const lines = detailOf.get(current.id);
       if (!detail || !lines) return [theme.fg("dim", "Loading...")];
-      return lines.map((line) => theme.fg(COLORS[line.kind], line.text) + (line.dim ? theme.fg("dim", `  ${line.dim}`) : ""));
+      // Wrapped, not cut: a blocker's reason or an error is read to its end.
+      return lines.flatMap((line) => wrapLine(line, width, (color, text) => theme.fg(color, text)));
     },
   });
 };

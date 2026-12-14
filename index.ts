@@ -28,7 +28,7 @@ import { assistantText, builtInTools, callSummary, chainContext, gateNotes, PEER
 import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
 import { openTeamworkPane, plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
-import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
+import { currentWorkflow, projectHead, projectLines, workflowKind } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
@@ -475,8 +475,12 @@ export async function uncommittedWork(cwd: string): Promise<string[]> {
 /** What a workflow's tasks are doing: status, time, a parked approval, the last tool call and when the worker last wrote. */
 export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>): Promise<DetailLine[]> {
   const now = Date.now();
-  const lines: DetailLine[] = [{ kind: "header", text: `Workflow ${workflow.id} · ${workflow.mode} · ${workflow.status}${workflow.gate ? ` · ${workflow.gate.success ? "Success Auditor" : "gates"} of ${workflow.project} ${workflow.gate.milestone} round ${workflow.gate.round}` : ""} · ${queueLine(state)}${workflow.messages?.length ? ` · ${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}` : ""}` }];
-  if (workflow.error) lines.push({ kind: "error", text: workflow.error });
+  const lines: DetailLine[] = [
+    { kind: "header", text: [`Workflow ${workflow.id}`, workflow.mode, workflow.status, ...(workflow.project ? [`${workflow.project} ${workflowKind(workflow)}`] : []), ...(workflow.messages?.length ? [`${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}`] : [])].join(" · ") },
+    { kind: "detail", text: `Queue    ${queueLine(state)}` },
+  ];
+  if (workflow.error) lines.push({ kind: "error", text: `Error    ${workflow.error}` });
+  lines.push({ kind: "detail", text: "" });
   const names = taskNames(workflow.tasks);
   for (const [index, task] of workflow.tasks.entries()) {
     const job = state.jobs.find((item) => item.id === task.jobId);
@@ -495,12 +499,12 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     const newest = recent.flatMap((entry) => [...entry.model ?? []].reverse());
     const stamped = newest.find((message) => typeof (message as { timestamp?: unknown }).timestamp === "number") as { timestamp: number } | undefined;
     const call = newest.flatMap((message) => message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall").reverse() : []).at(0);
-    if (stamped) lines.push({ kind: "detail", text: `   last activity ${formatElapsed(now - stamped.timestamp)} ago` });
-    if (call) lines.push({ kind: "detail", text: `   last call: ${call.name} ${callSummary(call.name, call.arguments)}` });
+    if (stamped) lines.push({ kind: "detail", text: `   active ${formatElapsed(now - stamped.timestamp)} ago` });
+    if (call) lines.push({ kind: "detail", text: `   call   ${call.name} ${callSummary(call.name, call.arguments)}` });
   }
   if (workflow.tasks.some((task) => task.status === "failed" || task.status === "aborted")) {
     const dirty = await uncommittedWork(workflow.cwd);
-    if (dirty.length) lines.push({ kind: "section", text: "Uncommitted changes, possibly a stopped worker's partial work:" }, ...dirty.map((line) => ({ kind: "detail" as const, text: `  ${line}` })));
+    if (dirty.length) lines.push({ kind: "detail", text: "" }, { kind: "section", text: "Uncommitted changes, possibly a stopped worker's partial work:" }, ...dirty.map((line) => ({ kind: "detail" as const, text: `  ${line}` })));
   }
   // Worker text (errors, tool calls) reaches the terminal through these lines: no escape sequence of it may run there.
   return lines.map((line) => ({ ...line, text: replaceControlCharacters(line.text), ...(line.dim ? { dim: replaceControlCharacters(line.dim) } : {}) }));
@@ -571,7 +575,7 @@ ${EXECUTION_PATHS.map((path) => `   - ${path}, ${PATHS[path].label}: ${PATHS[pat
 
 const PANE_WORKFLOWS = 10;
 const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, blocked: MARK.approval, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };
-/** The pane's view, newest first: the recent projects, then the latest ten workflows and any older one still active. A project row stops the project; its workflows keep their own rows. */
+/** The pane's view, newest first: each recent project with its shown workflows indented under it, then the shown workflows of no listed project. Shown are the latest ten workflows and any older one still active. A project row stops the project; its workflows keep their own rows. */
 function paneSource(runtime: DrivableRuntime) {
   const host = guards();
   return {
@@ -581,15 +585,27 @@ function paneSource(runtime: DrivableRuntime) {
       const parked = parkedByConversation();
       const isActive = (workflow: Readonly<Workflow>) => workflow.status === "running" || workflow.status === "cancelling";
       const shown = [...state.workflows].reverse().filter((workflow, index) => isActive(workflow) || index < PANE_WORKFLOWS);
-      const projects = recentProjects(state).map((project): PaneWorkflow => ({ id: PROJECT_ROW + project.name, active: project.status === "running", mark: PROJECT_MARK[project.status], title: `◆ ${project.name} ${projectProgress(project)}`, cwd: project.cwd, parked: [] }));
-      return [...projects, ...shown.map((workflow) => ({
-        id: workflow.id,
-        active: isActive(workflow),
-        mark: workflow.status === "done" ? MARK.done : workflow.status === "failed" ? MARK.failed : workflow.status === "cancelled" ? MARK.aborted : MARK.running,
-        title: [`${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`, rolesSummary(workflow.tasks), ...(workflow.startedAt === undefined ? [] : [formatElapsed((isActive(workflow) ? Date.now() : Math.max(workflow.startedAt, ...workflow.tasks.map((task) => task.endedAt ?? 0))) - workflow.startedAt)])].join(" · "),
-        cwd: workflow.cwd,
-        parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
-      }))];
+      const projects = recentProjects(state), names = new Set(projects.map((project) => project.name));
+      const row = (workflow: Readonly<Workflow>): PaneWorkflow => {
+        const elapsed = workflow.startedAt === undefined ? [] : [formatElapsed((isActive(workflow) ? Date.now() : Math.max(workflow.startedAt, ...workflow.tasks.map((task) => task.endedAt ?? 0))) - workflow.startedAt)];
+        const child = workflow.project !== undefined && names.has(workflow.project);
+        return {
+          id: workflow.id,
+          active: isActive(workflow),
+          mark: workflow.status === "done" ? MARK.done : workflow.status === "failed" ? MARK.failed : workflow.status === "cancelled" ? MARK.aborted : MARK.running,
+          // Under its project a workflow is named by what it does there; the roles are in its detail.
+          title: child ? [`${workflow.id}  ${workflowKind(workflow)}`, ...elapsed].join(" · ") : [`${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`, rolesSummary(workflow.tasks), ...elapsed].join(" · "),
+          cwd: workflow.cwd,
+          parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
+          ...(child ? { project: workflow.project } : {}),
+        };
+      };
+      const rows = shown.map(row);
+      // Each project, then its own workflows indented under it; a running workflow's parked calls are answered on the project row too.
+      return [...projects.flatMap((project) => {
+        const children = rows.filter((item) => item.project === project.name), running = currentWorkflow(project, state.workflows);
+        return [{ id: PROJECT_ROW + project.name, active: project.status === "running", mark: PROJECT_MARK[project.status], title: `${project.name}  ${projectProgress(project)}`, cwd: project.cwd, parked: children.find((item) => item.id === running?.id)?.parked ?? [] }, ...children];
+      }), ...rows.filter((item) => item.project === undefined)];
     },
     subscribe: (listener: () => void) => {
       // Workflow records and parked calls are both pushed: the document watch and the guards' task-graph listener.
@@ -613,7 +629,7 @@ function paneSource(runtime: DrivableRuntime) {
         const project = state.projects?.find((item) => item.name === id.slice(PROJECT_ROW.length));
         if (!project) return [];
         const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined;
-        return [...projectLines(project, state.workflows, Date.now()), ...(workflow ? [{ kind: "section" as const, text: "Current workflow:" }, ...await describeWorkflow(runtime, workflow, state, parkedByConversation())] : [])];
+        return projectLines(project, state.workflows, Date.now(), workflow ? [{ kind: "section", text: "Current workflow" }, ...await describeWorkflow(runtime, workflow, state, parkedByConversation())] : []);
       }
       const workflow = state.workflows.find((item) => item.id === id);
       return workflow ? await describeWorkflow(runtime, workflow, state, parkedByConversation()) : [];

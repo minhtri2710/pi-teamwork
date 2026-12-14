@@ -126,29 +126,33 @@ test("projectLines shows a running project by milestone: its latest gate round, 
   const workflows = [{ id: "w1", project: "sum-cli", ...done }, { id: "g2", project: "sum-cli", gate: { milestone: "M2", round: 2 }, status: "running", tasks: [{ status: "running" }] }, { id: "x", project: "other", status: "running", tasks: [] }];
   assert.deepEqual(projectLines(project, workflows, now).map((line) => [line.kind, line.text]), [
     ["header", "◆ sum-cli · M2/3 · running · demo · 4m12s"],
-    ["done", "✓ M1 Sum · round 1/3 · gates PASS"],
-    ["running", "● M2 Errors · round 2/3 · gates running"],
-    ["running", "   ● workflow g2 · gates of M2 round 2"],
-    ["pending", "○ M3 Docs"],
-    ["detail", "  /r/.teamwork/sum-cli/request.md"], ["detail", "  /r/.teamwork/sum-cli/plan.md"], ["detail", "  /r/.teamwork/sum-cli/progress.md"],
+    ["detail", ""], ["section", "Milestones"],
+    ["done", "  ✓ M1 Sum · round 1/3 · gates PASS"],
+    ["running", "  ● M2 Errors · round 2/3 · gates running"],
+    ["running", "    ● workflow g2 · gates M2 r2"],
+    ["pending", "  ○ M3 Docs"],
+    ["detail", ""], ["section", "Files"], ["detail", "  .teamwork/sum-cli/{request,plan,progress}.md"],
   ]);
+  // Given the pane's own section for the running workflow, it comes after the milestones, which no longer name it, and before the files.
+  assert.deepEqual(projectLines(project, workflows, now, [{ kind: "section", text: "Current workflow" }]).slice(5, 11).map((line) => line.text), ["  ○ M3 Docs", "", "Current workflow", "", "Files", "  .teamwork/sum-cli/{request,plan,progress}.md"]);
   assert.equal(projectHead(project, workflows), "◆ sum-cli M2/3 · Errors · gates round 2");
   // Between rounds the latest round names the gates that failed; a delegate workflow is named as one.
   const between = projectLines(project, [{ id: "w2", project: "sum-cli", status: "running", tasks: [] }], now).map((line) => line.text);
-  assert.deepEqual(between.slice(2, 4), ["● M2 Errors · round 1/3 · critic REVISE, auditor FAIL", "   ● workflow w2 · delegate"]);
+  assert.deepEqual(between.slice(4, 6), ["  ● M2 Errors · round 1/3 · critic REVISE, auditor FAIL", "    ● workflow w2 · delegate"]);
   assert.equal(projectHead(project, [{ id: "w2", project: "sum-cli", status: "running", tasks: [] }]), "◆ sum-cli M2/3 · Errors · delegate");
 });
 
 test("projectLines shows a failed project's error and its open milestone failed, and a project without a plan says so", () => {
   const base: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "failed", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, error: "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL", current: "M1",
     milestones: [{ id: "M1", title: "All\u001b[31m", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 3, workflow: "s3", success: true, pass: false, at: 0, verdicts: [{ role: "auditor", verdict: "FAIL" }], items: [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }] }] }] };
-  assert.deepEqual(projectLines(base, [], 999_999).slice(0, 3).map((line) => [line.kind, line.text]), [
+  assert.deepEqual(projectLines(base, [], 999_999).slice(0, 5).map((line) => [line.kind, line.text]), [
     ["header", "◆ sum-cli · M1/1 · failed · demo · 1m05s"],
-    ["error", "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL"],
-    ["failed", "✗ M1 All [31m · round 3/3 · Success Auditor FAIL, R2 FAIL"],
+    ["error", "Error    M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL"],
+    ["detail", ""], ["section", "Milestones"],
+    ["failed", "  ✗ M1 All [31m · round 3/3 · Success Auditor FAIL, R2 FAIL"],
   ]);
   const fresh = { ...base, status: "running" as const, startedAt: undefined, endedAt: undefined, error: undefined, milestones: undefined, current: undefined };
-  assert.deepEqual(projectLines(fresh, [], 0).map((line) => line.text).slice(0, 2), ["◆ sum-cli · running · demo", "○ no plan yet"]);
+  assert.deepEqual(projectLines(fresh, [], 0).map((line) => line.text).slice(0, 4), ["◆ sum-cli · running · demo", "", "Milestones", "  ○ no plan yet"]);
   assert.equal(projectHead(fresh, []), "◆ sum-cli · planning");
 });
 
@@ -159,13 +163,14 @@ test("a blocked project shows what stops it, what it needs and how to resume, an
       { id: "M1", title: "Sum", goal: "g", requirements: ["R1"], status: "done", endedAt: 1_000, summary: "sums", evidence: "node --test" },
       { id: "M2", title: "Errors", goal: "g", requirements: ["R2"], status: "running", maxRounds: 6, gates: [{ round: 3, workflow: "g3", pass: false, at: 0, verdicts: [{ role: "critic", verdict: "REVISE" }] }] },
     ] };
-  assert.deepEqual(projectLines(project, [], 999_999).slice(0, 6).map((line) => [line.kind, line.text]), [
+  assert.deepEqual(projectLines(project, [], 999_999).slice(0, 8).map((line) => [line.kind, line.text]), [
     ["header", "◆ sum-cli · M2/2 · blocked · demo · 1m05s"],
-    ["warning", "Blocked: cargo fetch fails: the sandbox denies network"],
-    ["warning", "Needs: approve fetching the crates Cargo.lock pins"],
-    ["detail", "Resume with /teamwork resume sum-cli [note]"],
-    ["done", "✓ M1 Sum"],
-    ["approval", "! M2 Errors · round 3/6 · critic REVISE"],
+    ["warning", "Blocked  cargo fetch fails: the sandbox denies network"],
+    ["warning", "Needs    approve fetching the crates Cargo.lock pins"],
+    ["detail", "Resume   /teamwork resume sum-cli [note]"],
+    ["detail", ""], ["section", "Milestones"],
+    ["done", "  ✓ M1 Sum"],
+    ["approval", "  ! M2 Errors · round 3/6 · critic REVISE"],
   ]);
   const progress = progressMarkdown(project);
   assert.match(progress, /## M1: Sum\n\nDone /, "the done milestone stays");

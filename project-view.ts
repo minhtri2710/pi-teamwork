@@ -1,14 +1,15 @@
+import { dirname, isAbsolute, relative } from "node:path";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { DetailLine } from "./pane.ts";
-import { ACCEPTED, artifactPath, isActive, lastRound, milestonePosition, projectProgress, type GateRound, type GateTag, type Milestone, type Project } from "./project-runner.ts";
+import { ACCEPTED, isActive, lastRound, milestonePosition, projectProgress, type GateRound, type GateTag, type Milestone, type Project } from "./project-runner.ts";
 import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
 import { MARK } from "./workflow-state.ts";
 
 /** A workflow as the project views read it. */
 export type ProjectWorkflow = { id: string; project?: string; gate?: GateTag; status: string; tasks: readonly { status: string }[] };
 
-/** What a project workflow does: `delegate`, `gates of M2 round 1` or `success audit`. */
-export const workflowKind = (workflow: Readonly<ProjectWorkflow>) => !workflow.gate ? "delegate" : workflow.gate.success ? "success audit" : `gates of ${workflow.gate.milestone} round ${workflow.gate.round}`;
+/** What a project workflow does, in a few words: `delegate`, `gates M2 r1` or `success audit`. */
+export const workflowKind = (workflow: Readonly<Pick<ProjectWorkflow, "gate">>) => !workflow.gate ? "delegate" : workflow.gate.success ? "success audit" : `gates ${workflow.gate.milestone} r${workflow.gate.round}`;
 /** The project's workflow that runs now; one runs at a time. */
 export const currentWorkflow = (project: Readonly<Pick<Project, "name">>, workflows: readonly ProjectWorkflow[]) => workflows.find((workflow) => workflow.project === project.name && isActive(workflow));
 
@@ -27,26 +28,32 @@ function gateSummary(milestone: Readonly<Milestone>, running: Readonly<ProjectWo
 }
 
 /**
- * A project by its milestones, for the pane, teamwork_status and /teamwork status: a header (progress, mode, time since it
- * started), a failed project's error or what a blocked one waits for, a line per milestone with its latest gate round, the current milestone's running
- * workflow and what it does, and the artifact paths. `workflows` may hold other projects' workflows.
+ * A project by its milestones, for the pane, teamwork_status and /teamwork status, in sections a blank line apart: its status
+ * (progress, mode, time since it started; a failed project's error, or what a blocked one waits for), its milestones with
+ * their latest gate round, then `current` (the pane's running workflow), then its artifacts, relative to its directory.
+ * `workflows` may hold other projects' workflows.
  */
-export function projectLines(project: Readonly<Project>, workflows: readonly ProjectWorkflow[], now: number): DetailLine[] {
+export function projectLines(project: Readonly<Project>, workflows: readonly ProjectWorkflow[], now: number, current: readonly DetailLine[] = []): DetailLine[] {
   const running = currentWorkflow(project, workflows), milestones = project.milestones ?? [];
   const lines: DetailLine[] = [{ kind: "header", text: [`◆ ${project.name}`, projectProgress(project), project.mode, ...(project.startedAt === undefined ? [] : [formatElapsed((project.endedAt ?? now) - project.startedAt)])].join(" · ") }];
-  if (project.status === "failed") lines.push({ kind: "error", text: project.error ?? "No reason given." });
-  if (project.status === "blocked") lines.push({ kind: "warning", text: `Blocked: ${project.blocker?.reason ?? "No reason given."}` }, { kind: "warning", text: `Needs: ${project.blocker?.needs ?? "Not stated."}` }, { kind: "detail", text: `Resume with /teamwork resume ${project.name} [note]` });
-  if (!milestones.length) lines.push({ kind: "pending", text: `${MARK.pending} no plan yet` });
+  if (project.status === "failed") lines.push({ kind: "error", text: `Error    ${project.error ?? "No reason given."}` });
+  if (project.status === "blocked") lines.push({ kind: "warning", text: `Blocked  ${project.blocker?.reason ?? "No reason given."}` }, { kind: "warning", text: `Needs    ${project.blocker?.needs ?? "Not stated."}` }, { kind: "detail", text: `Resume   /teamwork resume ${project.name} [note]` });
+  lines.push(BLANK, { kind: "section", text: "Milestones" });
+  if (!milestones.length) lines.push({ kind: "pending", text: `  ${MARK.pending} no plan yet` });
   for (const milestone of milestones) {
     // An open milestone of a project that ended is not running any more.
     const status = milestone.status !== "running" || project.status === "running" ? milestone.status : project.status === "failed" ? "failed" : project.status === "blocked" ? "approval" : "aborted", summary = gateSummary(milestone, running);
-    lines.push({ kind: status, text: `${MARK[status]} ${milestone.id} ${milestone.title}${summary ? ` · ${summary}` : ""}` });
-    if (running && milestone.id === project.current) lines.push({ kind: "running", text: `   ${MARK.running} workflow ${running.id} · ${workflowKind(running)}` });
+    lines.push({ kind: status, text: `  ${MARK[status]} ${milestone.id} ${milestone.title}${summary ? ` · ${summary}` : ""}` });
+    // Without the running workflow's own section, its id still links the milestone to it.
+    if (running && !current.length && milestone.id === project.current) lines.push({ kind: "running", text: `    ${MARK.running} workflow ${running.id} · ${workflowKind(running)}` });
   }
-  lines.push(...[project.requestPath, artifactPath(project, "plan.md"), artifactPath(project, "progress.md")].map((path) => ({ kind: "detail" as const, text: `  ${path}` })));
+  if (current.length) lines.push(BLANK, ...current);
+  const folder = relative(project.cwd, dirname(project.requestPath)), shown = folder && !folder.startsWith("..") && !isAbsolute(folder) ? folder : dirname(project.requestPath);
+  lines.push(BLANK, { kind: "section", text: "Files" }, { kind: "detail", text: `  ${shown}/{request,plan,progress}.md` });
   // Milestone titles and errors come from the model: no escape sequence of them may reach the terminal.
   return lines.map((line) => ({ ...line, text: replaceControlCharacters(line.text) }));
 }
+const BLANK: DetailLine = { kind: "detail", text: "" };
 
 /** A running project's checklist header: `◆ name M2/3 · milestone title · gates round 1`, or `· planning` before its plan. */
 export function projectHead(project: Readonly<Project>, workflows: readonly ProjectWorkflow[]) {
