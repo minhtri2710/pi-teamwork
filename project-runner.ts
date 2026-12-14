@@ -1,7 +1,8 @@
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -12,7 +13,8 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
+import { readLevels, TASK_LEVELS, type LevelsConfig, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { cell, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
@@ -47,7 +49,7 @@ export type TournamentRound = { round: number; workflow: string; candidates: str
 export type Tournament = { workflow: string; candidates: { id: string; file: string }[]; rounds: TournamentRound[] };
 export type Milestone = { id: string; title: string; goal: string; requirements: string[]; status: "pending" | "running" | "done"; /** The last gate round it may use, MAX_GATE_ROUNDS unless a resume gave it more. */ maxRounds?: number; summary?: string; evidence?: string; workflows?: string[]; gates?: GateRound[]; tournaments?: Tournament[]; endedAt?: number; notified?: boolean };
 /** The conversation that runs the project now, the milestone it was started for (none before the plan), its latest admitted input, and the reminders it got in a row. */
-export type Orchestrator = { conversationId: number; milestone?: string; submissionId?: number; nudges?: number; /** Why it was started by /teamwork resume, with the user's note: told in its first input. */ resumed?: string };
+export type Orchestrator = { conversationId: number; milestone?: string; submissionId?: number; nudges?: number; /** Why it was started anew, told in its first input: a resume with the user's note, or a switch off a model that failed. */ resumed?: string };
 /** Why a blocked project waits for the user: what stops it, and what the user must approve or prepare. */
 export type Blocker = { reason: string; needs: string };
 export type ProjectSettings = { compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode };
@@ -56,6 +58,8 @@ export type Project = {
   name: string; cwd: string; brief: ProjectBrief; mode: IntegrityMode; status: "draft" | "approved" | "running" | "blocked" | "done" | "failed" | "stopped"; requestPath: string; createdAt: number; approvedAt?: number;
   model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings;
   milestones?: Milestone[]; current?: string; orchestrator?: Orchestrator; startedAt?: number; endedAt?: number; error?: string; blocker?: Blocker; notified?: boolean;
+  /** Models (provider/id) its orchestrators failed on with a transient error since its milestone began or it was resumed: a fallback skips them. */
+  attemptedModels?: string[];
 };
 /** The statuses /teamwork resume takes a project from. */
 export const RESUMABLE: readonly Project["status"][] = ["blocked", "failed", "stopped"];
@@ -109,6 +113,33 @@ export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: s
   const pass = verdicts.length > 0 && verdicts.every((item) => item.pass) && (items ?? []).every((item) => item.verdict === "PASS");
   return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), verdicts: verdicts.map(({ role, verdict, pass, reason }) => ({ role, verdict, ...(!pass && reason ? { reason } : {}) })), ...(items ? { items } : {}), pass, at: Date.now() };
 }
+
+const SWITCHABLE = /cool(?:ing)?.?down|quota|usage.?limit|(?<![a-z0-9])529(?![a-z0-9])/i;
+const PERMANENT = /(?<![a-z0-9])(?:400|401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|invalid.?api.?key|authentication/i;
+/**
+ * Whether an orchestrator run that settled with `reason` and `detail` failed on its model for a while rather than for
+ * good, so another model may go on: a model error pi-ai would retry (429, 5xx, overloaded, rate limits, transport), or a
+ * cooldown, quota or usage limit, which waiting on the same model does not end soon. An abort, an auth or a bad request is not.
+ */
+export function isTransientModelError(reason: string, detail?: JsonValue) {
+  if (reason !== "model_error") return false;
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
+  return !PERMANENT.test(text) && (SWITCHABLE.test(text) || isRetryableAssistantError({ stopReason: "error", errorMessage: text } as AssistantMessage));
+}
+/**
+ * The next model to run on after `current` failed: the first usable one (known, with auth) of the levels that list
+ * `current`, in their configured order, that is neither `current` nor `attempted`; undefined when `current` is in no level or none is left.
+ */
+export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[]): ResolvedLevel | undefined {
+  const spec = `${current.provider}/${current.modelId}`;
+  for (const entry of TASK_LEVELS.flatMap((level) => levels[level]?.some((item) => item.model === spec) ? levels[level]! : [])) {
+    if (entry.model === spec || attempted.includes(entry.model)) continue;
+    const parsed = parseModel(entry.model), model = parsed && registry.find(parsed.provider, parsed.modelId);
+    if (parsed && model && registry.hasConfiguredAuth(model)) return { ...parsed, spec: entry.model, ...(entry.thinking ? { thinking: entry.thinking } : {}) };
+  }
+  return undefined;
+}
+const clip = (text: string, max = 500) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /** The current milestone's place in the plan, `M2/4`, or undefined before the plan. */
 export function milestonePosition(project: Readonly<Project>) {
@@ -346,15 +377,15 @@ export function createProjectRunner(deps: RunnerDeps) {
 
   /**
    * Creates an orchestrator conversation in the commit that applies `change` (which may refuse) and names it the project's
-   * orchestrator. `committed` runs once that commit resolves, before the artifacts and the first input.
+   * orchestrator, given its id. `committed` runs once that commit resolves, before the artifacts and the first input.
    */
-  async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project) => void, committed?: () => void, resumed?: string) {
+  async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project, conversationId: number) => void, committed?: () => void, resumed?: string) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
     const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(builtInTools(["read", "grep", "find", "bash"])), extraTools: tools });
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
       const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === project.name) as Project | undefined;
       if (!current) throw new Error(`Unknown teamwork project ${project.name}`);
-      change(state, current);
+      change(state, current, conversationId as number);
       current.orchestrator = { conversationId, ...(current.current ? { milestone: current.current } : {}), ...(resumed ? { resumed } : {}) };
     } }, BACKGROUND_CONTEXT);
     committed?.();
@@ -380,7 +411,8 @@ export function createProjectRunner(deps: RunnerDeps) {
     if (submissionId !== undefined) void watch(runtime, name, orchestrator.conversationId, submissionId);
   }
   /**
-   * Follows the orchestrator's latest input to the end of its run. A failed run fails the project; a run that ends while
+   * Follows the orchestrator's latest input to the end of its run. A run that failed on its model for a while moves the
+   * project to the next model of its levels (see `switchModel`); any other failed run fails the project. A run that ends while
    * nothing of the project runs or waits to be reported, with the milestone still open, gets a reminder, at most twice in a row.
    */
   async function watch(runtime: DurableRuntime, name: string, conversationId: number, submissionId: number) {
@@ -396,7 +428,9 @@ export function createProjectRunner(deps: RunnerDeps) {
       if (!state || !isCurrent(state.projects?.find((item) => item.name === name))) return;
       if (settled.status !== "done") {
         const detail = settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
-        return await fail(runtime, name, `The orchestrator's run ended without an answer (${settled.reason}${detail})`, conversationId);
+        const why = `The orchestrator's run ended without an answer (${settled.reason}${detail})`;
+        if (isTransientModelError(settled.reason, settled.detail)) return await switchModel(runtime, name, conversationId, why);
+        return await fail(runtime, name, why, conversationId);
       }
       if (running(state, name)) return;
       const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
@@ -416,6 +450,37 @@ export function createProjectRunner(deps: RunnerDeps) {
     } catch { /* Closing the runtime rejects the wait; the next session start watches again. */ } finally {
       runtime.settling.delete(key);
     }
+  }
+  /**
+   * After orchestrator `conversationId` failed on the project's model with a transient error (`why`): a fresh
+   * orchestrator takes the milestone on the next model of the levels that list it (`fallbackModel`), skipping those
+   * already tried since the milestone began; its done milestones, gate rounds and artifacts stay, and a workflow still
+   * running or not yet reported goes to the new one. With none left, or a model in no level, the project is blocked for
+   * the user to pick a model and resume, not failed.
+   */
+  async function switchModel(runtime: DurableRuntime, name: string, conversationId: number, why: string) {
+    const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name) as Project | undefined;
+    if (project?.status !== "running" || project.orchestrator?.conversationId !== conversationId || !project.model) return;
+    const failed = `${project.model.provider}/${project.model.modelId}`, attempted = [...new Set([...(project.attemptedModels ?? []), failed])];
+    const registry = (runtime as typeof ref.value)?.modelRegistry, next = registry && fallbackModel(readLevels(), registry, project.model, attempted);
+    if (!next) return await halt(runtime, name, (current) => {
+      current.status = "blocked"; current.notified = false; current.attemptedModels = attempted;
+      current.blocker = { reason: `${clip(why, 3000)}. A temporary model error (rate limit, cooldown, quota or overload); models tried: ${attempted.join(", ")}, and no other model of the levels in pi-utils.json is left to try.`, needs: `A model to go on with: wait until ${failed}'s limit resets, or select another Pi model with credentials, then resume the project; it continues from ${project.current ?? "its plan"} on the model selected then.` };
+    }, conversationId);
+    const model = { provider: next.provider, modelId: next.modelId }, thinking = next.thinking ?? project.thinking;
+    const resumed = `The previous orchestrator's model ${failed} failed with a temporary error, so the project now runs on ${next.spec}: ${clip(why)}. Go on with the work where it stopped, from plan.md and progress.md and what the repository shows; done milestones stay done. A workflow the previous orchestrator started reports to you.`;
+    let switched = false;
+    try {
+      await openOrchestrator(runtime, { ...project, model, thinking }, (state, current, id) => {
+        if (current.status !== "running" || current.orchestrator?.conversationId !== conversationId) throw new Error(`Teamwork project ${name} moved on while its model was switched`);
+        Object.assign(current, { model, attemptedModels: attempted, ...(thinking ? { thinking } : {}) });
+        for (const workflow of state.workflows.filter((item) => item.project === name && item.orchestratorConversation === conversationId && !item.notified)) workflow.orchestratorConversation = id;
+      }, () => { switched = true; }, resumed);
+    } catch (error) {
+      // Switched, then its artifacts or first input failed: the new orchestrator would wait on input that never comes.
+      return await fail(runtime, name, `${why}; switching to ${next.spec} failed: ${error instanceof Error ? error.message : String(error)}`, switched ? undefined : conversationId);
+    }
+    deps.notify(runtime);
   }
   /** Fails a running project (only while `orchestrator` is current, when given) and cancels its workflow. */
   const fail = (runtime: DurableRuntime, name: string, reason: string, orchestrator?: number) => halt(runtime, name, (project) => { project.status = "failed"; project.error = reason; }, orchestrator);
@@ -463,7 +528,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         await openOrchestrator(runtime, project, (state) => {
           const { project, milestone } = record(state), upcoming = project.milestones![project.milestones!.indexOf(milestone) + 1];
           Object.assign(milestone, { status: "done", endedAt: Date.now() });
-          upcoming.status = "running"; project.current = upcoming.id;
+          upcoming.status = "running"; project.current = upcoming.id; delete project.attemptedModels;
         }, () => { acted = true; });
       } else if (round.pass && !gate.success) {
         await deps.delegate(runtime, project, owner!, { mode: "single", tasks: [{ role: "auditor", task: successTask(project) }] }, (state) => { record(state); }, { milestone: gate.milestone, round: gate.round, success: true });
@@ -681,7 +746,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       await openOrchestrator(runtime, { ...project, ...settings }, (state, current) => {
         check(state);
         Object.assign(current, settings, { status: "running", notified: false });
-        delete current.endedAt; delete current.error; delete current.blocker;
+        delete current.endedAt; delete current.error; delete current.blocker; delete current.attemptedModels;
         const milestone = current.milestones?.find((item) => item.id === current.current);
         if (milestone) milestone.maxRounds = nextRound(milestone) - 1 + MAX_GATE_ROUNDS;
         // The earlier run's end told its rounds; its reports and verdicts not yet delivered go unread and a judging round settles: they are not this orchestrator's.

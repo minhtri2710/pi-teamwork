@@ -1216,7 +1216,7 @@ async function runnerSession(respond: (context: any) => any, brief: object = {})
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const state = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
   const project = async () => (await state()).projects!.find((item) => item.name === "sum-cli")!;
-  const until = async (what: string, ready: () => Promise<boolean>) => { const deadline = Date.now() + 10000; while (!(await ready())) { if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  const until = async (what: string, ready: () => Promise<boolean>, ms = 10000) => { const deadline = Date.now() + ms; while (!(await ready())) { if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 10)); } };
   const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
   return { repo, tools, commands, on, sent, notes, ctx, runtime, state, project, until, close };
 }
@@ -1887,3 +1887,90 @@ test("a task's or role's level picks the first available model of pi-utils.json 
   } finally { rmSync(levelsFile, { force: true }); }
 });
 
+
+/** An orchestrator that plans, delegates M1 and submits it; on M2 a model `failing` names answers with `error`, any other submits. Kickoffs are seen as "<model> <text>". */
+const fallbackOrchestrator = (seen: string[], failing: (model: string) => boolean, error: string) => async (context: any, _options: unknown, _state: unknown, model: { id: string }) => {
+  if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
+  const last = context.messages.at(-1), text = lastText(context);
+  if (last.role === "user") seen.push(`${model.id} ${text}`);
+  if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+  if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js", owns: ["sum.js"] }] });
+  if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
+  if (text.includes("[teamwork report]")) return await turn("project_milestone", { summary: "sum.js sums", evidence: "node --test passed" });
+  if (last.role === "user" && text.includes("Your milestone is M2")) {
+    if (!failing(model.id)) return await turn("project_milestone", { summary: "non-integers exit 2", evidence: "node sum.js x exited 2" });
+    const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+    return fauxAssistantMessage("", { stopReason: "error", errorMessage: error });
+  }
+  return await turn("nothing to do");
+};
+/** Runs `body` with pi-utils.json levels listing faux/faux-1 then faux/faux-2 as medium. */
+async function withFauxLevels(body: () => Promise<void>) {
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const levelsFile = agentJoin(AGENT_DIR, "pi-utils.json");
+  writeFileSync(levelsFile, JSON.stringify({ levels: { medium: [{ model: "faux/faux-1" }, { model: "faux/faux-2" }] } }));
+  try { await body(); } finally { rmSync(levelsFile, { force: true }); }
+}
+
+test("an orchestrator whose model hits 429 model_cooldown past the harness's retries moves to the next model of its level and finishes the project there", async () => {
+  await withFauxLevels(async () => {
+    const seen: string[] = [];
+    const session = await runnerSession(fallbackOrchestrator(seen, (model) => model === "faux-1", "429 model_cooldown: all credentials for faux-1 are cooling down") as any);
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      await session.until("M2 on faux-1", async () => (await session.project()).current === "M2");
+      const m1 = (await session.project()).milestones![0], second = (await session.project()).orchestrator!.conversationId;
+      // The harness retries a 429 three times (2 s, 4 s, 8 s) before the run settles as a model error.
+      await session.until("the switch to faux-2", async () => (await session.project()).model?.modelId === "faux-2", 30000);
+      const switched = await session.project();
+      assert.deepEqual([switched.status, switched.current, switched.attemptedModels, switched.milestones![0].status, switched.milestones![0].endedAt], ["running", "M2", ["faux/faux-1"], "done", m1.endedAt]);
+      assert.notEqual(switched.orchestrator!.conversationId, second);
+      await session.until("the project's end", async () => (await session.project()).status === "done");
+      const done = await session.project();
+      assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
+      assert.match(seen.find((text) => text.startsWith("faux-2 ") && text.includes("Your milestone is M2"))!, /model faux\/faux-1 failed with a temporary error, so the project now runs on faux\/faux-2: The orchestrator's run ended without an answer \(model_error: \\+"429 model_cooldown/);
+      const gates = (await session.state()).workflows.filter((item) => item.gate?.milestone === "M2");
+      assert.deepEqual([...new Set(gates.flatMap((item) => item.tasks.map((task) => task.modelId)))], ["faux-2"], "the milestone's gates run on the fallback model");
+      await session.until("the end follow-up", async () => session.sent.some((item) => /is done: all 2 milestones/.test(item.message.content)));
+      assert.ok(!session.sent.some((item) => /failed|blocked/.test(item.message.content)), "the session never heard of a failure or a block");
+    } finally { await session.close(); }
+  });
+});
+
+test("with every model of its level in cooldown the project blocks instead of failing, starts a turn to ask the user once, and teamwork_project_resume goes on with their decision", async () => {
+  await withFauxLevels(async () => {
+    const seen: string[] = [];
+    let cooling = true;
+    const session = await runnerSession(fallbackOrchestrator(seen, () => cooling, "model_cooldown: all credentials are cooling down") as any);
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      await session.until("the block", async () => (await session.project()).status === "blocked");
+      const blocked = await session.project(), m1 = blocked.milestones![0];
+      assert.deepEqual([blocked.current, m1.status, blocked.error, blocked.attemptedModels], ["M2", "done", undefined, ["faux/faux-1", "faux/faux-2"]]);
+      assert.match(blocked.blocker!.reason, /model_cooldown: all credentials are cooling down[\s\S]*models tried: faux\/faux-1, faux\/faux-2/);
+      assert.match(blocked.blocker!.needs, /select another Pi model[\s\S]*resume the project; it continues from M2/);
+      await session.until("the blocked notice", async () => session.sent.some((item) => /is blocked and waits for you/.test(item.message.content)));
+      await session.on.agent_settled({}, session.ctx);
+      const notices = session.sent.filter((item) => /is blocked/.test(item.message.content));
+      assert.equal(notices.length, 1, "the block is told once");
+      assert.deepEqual(notices[0].options, { deliverAs: "followUp", triggerTurn: true }, "a block starts a turn, so the model asks the user");
+      assert.match(notices[0].message.content, /Ask the user now, with ask_user_question[\s\S]*call teamwork_project_resume with name "sum-cli" and their decision as the note/);
+      assert.ok(session.sent.filter((item) => !/is blocked/.test(item.message.content)).every((item) => item.options.triggerTurn === false), "other progress starts no turn");
+
+      // The user picked a model whose limit reset and approved going on.
+      cooling = false;
+      session.ctx.model = { provider: session.ctx.model.provider, id: "faux-1" };
+      session.ctx.thinkingLevel = "low";
+      const result = await session.tools.teamwork_project_resume.execute("id", { name: "sum-cli", note: "faux-1's limit has reset; go on with it" }, undefined, undefined, session.ctx);
+      assert.match(result.content[0].text, /^Resumed teamwork project sum-cli \(was blocked\) on faux\/faux-1; a fresh Project Orchestrator runs it/);
+      const resumed = await session.project();
+      assert.deepEqual([resumed.status, resumed.blocker, resumed.attemptedModels, resumed.model?.modelId, resumed.thinking], ["running", undefined, undefined, "faux-1", "low"]);
+      await assert.rejects(session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, undefined, undefined, session.ctx), /sum-cli is running; only a blocked, failed, stopped project resumes/);
+      await session.until("the project's end", async () => (await session.project()).status === "done");
+      const done = await session.project();
+      assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
+      assert.equal(done.milestones![0].endedAt, m1.endedAt, "M1 was not redone");
+      assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /^faux-1 [\s\S]*It was blocked: The orchestrator's run ended without an answer[\s\S]*The user's decision, which they approved for this project and you follow:\\nfaux-1's limit has reset; go on with it/);
+    } finally { await session.close(); }
+  });
+});

@@ -35,7 +35,7 @@ import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORT
 import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
-const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview." } };
+const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview; teamwork_project_resume only after the user decided how a blocked project goes on." } };
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
@@ -76,6 +76,7 @@ const ProjectSchema = Type.Object({
   acceptance: Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 20, description: "Testable acceptance criteria" }),
   ruledOut: Type.Array(literals(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
 });
+const ResumeSchema = Type.Object({ name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "The project's name" }), note: Type.Optional(Type.String({ maxLength: 4000, description: "The user's decision, in their words: what they approved or prepared; the next orchestrator follows it" })) });
 const WorkSchema = Type.Object({ mode: Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]), review: Type.Optional(Type.Boolean({ description: "A reviewer conversation checks each answer and may send the worker back, at most twice." })), testCommand: Type.Optional(Type.String({ maxLength: 500, description: "Shell command run after a worker edits files; a failure sends the worker back, at most twice." })), reviewModel: Type.Optional(Type.String({ description: "review only: provider/id of the model the reviewer runs on; use another model than the worker's for an independent check. Omitted: the worker's own model." })), reviewThinking: Type.Optional(ThinkingSchema), async: Type.Optional(Type.Boolean({ description: "true: return the workflow id at once and run in the background; Pi sends one follow-up message with the result when it ends, so the turn is not held meanwhile." })), worktree: Type.Optional(Type.Boolean({ description: "parallel only: true gives each task whose role can edit or write its own git worktree and branch; false shares the directory. Default: a worktree for each such task when two or more can write, unless every one of them has owns." })), tasks: Type.Array(WorkTaskSchema, { minItems: 1, maxItems: MAX_TASKS }) });
 
 
@@ -561,6 +562,7 @@ ${goal}
    - one objective check for each requirement: a test suite, a benchmark or metric script, or a rubric an independent agent judges;
    - acceptance criteria, each one testable;
    - which of these shortcuts are off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}.
+   - when the goal involves building, testing, benchmarking, a sandbox or outside tools: a preflight before you ask. Check read-only, with quick commands, what the work will need (the toolchain and its versions, local dependency caches, sandbox and network limits), then ask the user in the same batch for each permission it lacks (fetching the dependencies a lockfile or go.mod already pins, running a sandbox or loopback server, and the like), and record what they grant in the requirements or acceptance criteria, so the run does not stop midway to ask for each.
    Ask a further round only for what is still unclear. Specify what, not how: record the outcomes the user wants, not a design or an implementation.
    Choose the execution path from the goal's signals and name it in the interview, so the user can correct it:
 ${EXECUTION_PATHS.map((path) => `   - ${path}, ${PATHS[path].label}: ${PATHS[path].bestFor}. Chosen by ${PATHS[path].signal}.`).join("\n")}
@@ -804,8 +806,11 @@ export default function (pi: ExtensionAPI) {
         }
         if ((project.status !== "done" && project.status !== "failed" && project.status !== "blocked") || project.notified) continue;
         if (s.busy || !isCurrent()) return;
+        const blocked = project.status === "blocked";
         const end = project.status === "done" ? `is done: all ${total} milestones are complete` : project.status === "failed" ? `failed: ${project.error ?? "no reason given"}` : `is blocked and waits for you: ${project.blocker?.reason ?? "no reason given"}. It needs: ${project.blocker?.needs ?? "not stated"}. Resume it with /teamwork resume ${project.name} [note], the note telling its orchestrator what you approved`;
-        pi.sendMessage({ customType: "pi-teamwork-project", content: readable(`Teamwork project ${project.name} ${end}. See ${progress}.`), display: true }, { deliverAs: "followUp", triggerTurn: false });
+        const ask = blocked ? `\n\nAsk the user now, with ask_user_question when you have it, otherwise in chat, whether they approve or prepare what it needs, and on which model it should go on. Once they decided, call teamwork_project_resume with name "${project.name}" and their decision as the note; if they decline, leave it blocked. Do not grant, download or work around it yourself.` : "";
+        // A blocked project waits on the user, so its notice starts a turn in which the model asks them; an end needs nothing of them.
+        pi.sendMessage({ customType: "pi-teamwork-project", content: readable(`Teamwork project ${project.name} ${end}. See ${progress}.${ask}`), display: true }, { deliverAs: "followUp", triggerTurn: blocked });
         await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
       }
     }).catch(() => {});
@@ -918,6 +923,20 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `The user did not approve project ${brief.name} and gave no changes; it stays a draft at ${requestPath}. Ask the user in chat what to change, then propose it again.` }], details: { ...details, status: "draft" } };
     },
   });
+  /** Resumes project `name` on the session's selected model, thinking level and worker settings. */
+  const resumeProject = async (runtime: DrivableRuntime, ctx: ExtensionContext, name: string, note?: string) => {
+    const model = ctx.model && { provider: ctx.model.provider, modelId: ctx.model.id };
+    return { ...await runtime.projects!.resume(runtime, name, note, { model, thinking: ctx.thinkingLevel, settings: workerSettings(pi) }), model };
+  };
+  pi.registerTool({ ...TOOL_EXPOSURE,
+    name: "teamwork_project_resume", label: "Teamwork Project Resume", description: "Resume a blocked, failed or stopped teamwork project where it was, as /teamwork resume <name> [note] does: done milestones stay, a fresh Project Orchestrator takes the current milestone on the session's selected model, and note reaches it as the user's decision. Call it only after the user confirmed, in this conversation, that the project goes on and what they approved; never on your own judgment.", parameters: ResumeSchema,
+    promptGuidelines: ["Call teamwork_project_resume only after asking the user (ask_user_question when available) and getting their explicit decision; pass that decision as note. If they decline or do not answer, leave the project blocked."],
+    async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
+      if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown teamwork project ${params.name}`);
+      const { from, progress, model } = await resumeProject(await openRuntime(ctx), ctx, params.name, params.note);
+      return { content: [{ type: "text", text: `Resumed teamwork project ${params.name} (was ${from})${model ? ` on ${model.provider}/${model.modelId}` : ""}; a fresh Project Orchestrator runs it in the background, progress in ${progress}. Do not implement it yourself.` }], details: { name: params.name, from } };
+    },
+  });
   pi.registerCommand("teamwork", { description: "Open the teamwork pane, scope a project with /teamwork <goal>, or run status, projects, approve <name>, stop <name>, resume <name> [note] (a blocked, failed or stopped project, on the selected model), cancel", getArgumentCompletions: (prefix) => {
     const values = ["status", "projects", "approve", "stop", "resume", "cancel"];
     const hits = values.filter((value) => value.startsWith(prefix));
@@ -960,8 +979,7 @@ export default function (pi: ExtensionAPI) {
       if (!name) { ctx.ui.notify("Usage: /teamwork resume <name> [note]", "warning"); return; }
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { ctx.ui.notify(`Unknown teamwork project ${name}`, "error"); return; }
       try {
-        const runtime = await openRuntime(ctx), model = ctx.model && { provider: ctx.model.provider, modelId: ctx.model.id };
-        const { from, progress } = await runtime.projects!.resume(runtime, name, note, { model, thinking: ctx.thinkingLevel, settings: workerSettings(pi) });
+        const { from, progress, model } = await resumeProject(await openRuntime(ctx), ctx, name, note);
         ctx.ui.notify(`Resumed teamwork project ${name} (was ${from})${model ? ` on ${model.provider}/${model.modelId}` : ""}; a fresh Project Orchestrator runs it, progress in ${progress}`, "info");
       } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
     } else pi.sendUserMessage(scopingPrompt(input), { deliverAs: "followUp" });

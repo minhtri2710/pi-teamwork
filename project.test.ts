@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
-import { progressMarkdown, tournamentKind, type Project } from "./project-runner.ts";
+import { fallbackModel, isTransientModelError, progressMarkdown, tournamentKind, type Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
@@ -173,3 +173,19 @@ test("a blocked project shows what stops it, what it needs and how to resume, an
   assert.match(progress, /## Blocked\n\nWaiting for the user since \S+Z\.\n\nReason: cargo fetch fails: the sandbox denies network\n\nNeeds: approve fetching the crates Cargo\.lock pins\n\nOnce it is approved or ready, resume with `\/teamwork resume sum-cli \[note\]`/);
 });
 
+
+test("isTransientModelError: a model error that waiting or another model can get past is transient; an abort, auth or bad request is not", () => {
+  for (const detail of ["429 model_cooldown: all credentials for faux-1 are cooling down", "rate_limit_error: Too many requests", "503 Service Unavailable", "overloaded_error", "insufficient_quota"]) assert.equal(isTransientModelError("model_error", detail), true, detail);
+  for (const [reason, detail] of [["aborted", undefined], ["model_error", "401 Unauthorized"], ["model_error", "400 invalid_request_error: max_tokens too large"], ["model_error", "403 Forbidden: rate limited project"], ["model_error", "provider down"], ["turn_limit", "429"]] as const) assert.equal(isTransientModelError(reason, detail), false, `${reason} ${detail}`);
+});
+
+test("fallbackModel takes the next usable model of the levels listing the current one, skipping tried ones, and gives up outside any level", () => {
+  const registry = { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" } as any;
+  const levels = { easy: [{ model: "p/w" }], medium: [{ model: "p/x" }, { model: "nokey/y" }, { model: "p/z", thinking: "high" as const }], hard: [{ model: "p/z" }, { model: "p/v" }] };
+  const next = (current: string, attempted: string[] = []) => fallbackModel(levels, registry, { provider: current.split("/")[0], modelId: current.split("/")[1] }, attempted)?.spec;
+  assert.deepEqual(fallbackModel(levels, registry, { provider: "p", modelId: "x" }, []), { provider: "p", modelId: "z", spec: "p/z", thinking: "high" });
+  assert.equal(next("p/z"), "p/x");
+  assert.equal(next("p/z", ["p/x"]), "p/v");
+  assert.equal(next("p/x", ["p/z"]), undefined);
+  assert.equal(next("p/unlisted"), undefined);
+});
