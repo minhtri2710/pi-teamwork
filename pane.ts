@@ -26,6 +26,8 @@ export type PaneSource = {
 
 const COLORS: Record<DetailKind, string> = { header: "accent", error: "error", running: "accent", done: "success", failed: "error", aborted: "muted", pending: "muted", approval: "warning", detail: "dim", warning: "warning", section: "muted" };
 const RULE_CWD = 40;
+/** How often an active workflow's detail is read again for what no commit records. */
+const DETAIL_REFRESH_MS = 5_000;
 
 /**
  * An overlay listing teamwork projects and workflows: the shared approval pane, with both as its rows. The shared pane has
@@ -34,17 +36,41 @@ const RULE_CWD = 40;
 export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
   // The shared pane keeps a detail as text; the lines with their kinds are kept here, for the body to paint.
   const detailOf = new Map<string, DetailLine[]>();
+  let latest: PaneWorkflow[] = [], refresh: (() => void) | undefined;
   return openApprovalPane<PaneWorkflow[], PaneRow & { cwd: string }>(ctx, {
     host: "teamwork",
     noun: "workflow",
     listRows: 5,
     nonInteractive: "The teamwork pane requires interactive mode; use /teamwork status.",
     emptyNotice: "No teamwork workflows.",
-    load: () => source.load(),
+    load: async () => (latest = await source.load()),
     rows: (workflows) => workflows.map((workflow) => ({ ...workflow, label: `${workflow.parked.length ? "!" : workflow.mark} ${workflow.title}` })),
-    subscribe: source.subscribe,
+    // A workflow or parked-call change also reads the open detail again, as it is built from them.
+    subscribe: (listener) => {
+      const unsubscribe = source.subscribe(() => { listener(); refresh?.(); });
+      return () => { refresh = undefined; unsubscribe(); };
+    },
     ...(source.decide ? { decide: source.decide } : {}),
-    detail: { name: "detail", intervalMs: 5_000, wanted: () => true, load: async (id) => { const lines = await source.detail(id); detailOf.set(id, lines); return lines.map((line) => line.text); } },
+    detail: {
+      name: "detail",
+      watch: (id, show) => {
+        // One read at a time; one asked for meanwhile runs after it.
+        let stopped = false, loading = false, again = false;
+        const load = () => {
+          if (stopped) return;
+          if (loading) { again = true; return; }
+          loading = true;
+          void source.detail(id).then((lines) => { if (stopped) return; detailOf.set(id, lines); show({ lines: lines.map((line) => line.text) }); }, (error) => { if (!stopped) show({ error }); })
+            .finally(() => { loading = false; if (again) { again = false; load(); } });
+        };
+        // An active workflow's detail also shows what no commit records, its elapsed times and a worktree's git status,
+        // so it is read again on this timer while it is open.
+        const timer = setInterval(() => { if (latest.find((workflow) => workflow.id === id)?.active) load(); }, DETAIL_REFRESH_MS);
+        refresh = load;
+        load();
+        return () => { stopped = true; clearInterval(timer); if (refresh === load) refresh = undefined; };
+      },
+    },
     stop: {
       label: "cancel",
       confirm: (row) => row.id.startsWith(PROJECT_ROW) ? `Stop project ${row.id.slice(PROJECT_ROW.length)} and its workers? y/n` : `Cancel workflow ${row.id} and stop its workers? y/n`,
