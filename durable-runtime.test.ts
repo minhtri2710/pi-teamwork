@@ -1208,9 +1208,9 @@ async function runnerSession(respond: (context: any) => any, brief: object = {})
   execFileSync("git", ["init", "-q", repo]);
   const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { message: any; options: any }[] = [], notes: string[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
-  const faux = fauxProvider(), model = faux.getModel();
+  const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] }), model = faux.getModel();
   faux.setResponses(Array.from({ length: 60 }, () => respond));
-  const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const registry = { getAll: () => faux.models, find: (_provider: string, id: string) => faux.getModel(id) ?? model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {} } };
   await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...brief }, undefined, undefined, ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
@@ -1337,6 +1337,110 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
   } finally { await session.close(); }
 });
 
+
+
+/** An orchestrator that plans, delegates M1 and submits it, then on M2 does what onM2 answers; a resumed one submits at once. failM2 makes the M2 critic revise. */
+const resumingOrchestrator = (seen: string[], onM2: (text: string) => Promise<any>, failM2 = () => false) => async (context: any) => {
+  if (!isOrchestrator(context)) {
+    const gate = gateOf(context), task = JSON.stringify(context.messages.find((message: any) => message.role === "user"));
+    if (gate === "critic" && task.includes("judge milestone M2") && failM2()) return await turn("The error path is untested.\nVERDICT: REVISE");
+    return await turn(PASSING[gate!] ?? "worker wrote sum.js");
+  }
+  const last = context.messages.at(-1), text = lastText(context);
+  if (last.role === "user") seen.push(text);
+  if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+  if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js", owns: ["sum.js"] }] });
+  if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
+  if (text.includes("[teamwork report]") || text.includes("[teamwork gate]") || text.includes("The user resumed this project")) return await turn("project_milestone", { summary: "done", evidence: "node --test passed" });
+  if (last.role === "user" && text.includes("Your milestone is M2")) return await onM2(text);
+  return await turn("nothing to do");
+};
+
+test("an orchestrator blocks on what only the user can grant, and /teamwork resume goes on from M2 on the newly selected model with the user's note", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const seen: string[] = [];
+  const session = await runnerSession(resumingOrchestrator(seen, async () => await turn("project_block", { reason: "cargo fetch failed: the sandbox denies network", needs: "approve fetching the crates Cargo.lock pins" })));
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the block", async () => (await session.project()).status === "blocked");
+    const blocked = await session.project(), second = blocked.orchestrator!.conversationId, m1 = blocked.milestones![0];
+    assert.deepEqual([blocked.current, m1.status, blocked.blocker], ["M2", "done", { reason: "cargo fetch failed: the sandbox denies network", needs: "approve fetching the crates Cargo.lock pins" }]);
+    const progress = agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md");
+    await session.until("the Blocked section", async () => (await readFile(progress, "utf8")).includes("## Blocked"));
+    assert.match(await readFile(progress, "utf8"), /## M1: Sum[\s\S]*## Blocked[\s\S]*Needs: approve fetching the crates Cargo\.lock pins[\s\S]*\/teamwork resume sum-cli \[note\]/);
+    await session.until("the blocked follow-up", async () => session.sent.some((item) => /is blocked and waits for you/.test(item.message.content)));
+    assert.match(session.sent.find((item) => /is blocked/.test(item.message.content))!.message.content, /Teamwork project sum-cli is blocked and waits for you: cargo fetch failed: the sandbox denies network\. It needs: approve fetching the crates Cargo\.lock pins\. Resume it with \/teamwork resume sum-cli \[note\]/);
+    const live = await session.runtime.harness.inspect(BACKGROUND_CONTEXT);
+    assert.equal(live.tasks.filter(({ record }) => record.state.status === "running").length, 0, "nothing of the blocked project runs");
+
+    // The user switches off a model in cooldown, then resumes with their approval.
+    session.ctx.model = { provider: session.ctx.model.provider, id: "faux-2" };
+    session.ctx.thinkingLevel = "low";
+    await session.commands.teamwork.handler("resume sum-cli fetching the pinned crates is approved; run cargo fetch --locked", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project sum-cli \(was blocked\) on \S+\/faux-2; a fresh Project Orchestrator runs it, progress in .*progress\.md$/);
+    const resumed = await session.project();
+    assert.deepEqual([resumed.status, resumed.blocker, resumed.endedAt, resumed.model?.modelId, resumed.thinking], ["running", undefined, undefined, "faux-2", "low"]);
+    assert.notEqual(resumed.orchestrator!.conversationId, second);
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    const done = await session.project();
+    assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
+    assert.equal(done.milestones![0].endedAt, m1.endedAt, "M1 was not redone");
+    const kickoff = seen.find((text) => text.includes("The user resumed this project"))!;
+    assert.match(kickoff, /Your milestone is M2[\s\S]*It was blocked: cargo fetch failed[\s\S]*The user's decision, which they approved for this project and you follow:\\nfetching the pinned crates is approved; run cargo fetch --locked/);
+    const gates = (await session.state()).workflows.filter((item) => item.gate && item.gate.milestone === "M2");
+    assert.ok(gates.length && gates.every((item) => item.orchestratorConversation === resumed.orchestrator!.conversationId));
+    assert.deepEqual([...new Set(gates.flatMap((item) => item.tasks.map((task) => `${task.modelId} ${task.thinkingLevel}`)))], ["faux-2 low"], "the resumed project's workflows run on the newly selected model");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Teamwork project sum-cli is done; only a blocked, failed, stopped project resumes$/);
+  } finally { await session.close(); }
+});
+
+test("/teamwork resume brings back a project that failed its last gate round at M2: M1 stays done, M2 gets new rounds with the old ones kept", async () => {
+  const { readFile } = await import("node:fs/promises");
+  let failing = true;
+  const seen: string[] = [];
+  const session = await runnerSession(resumingOrchestrator(seen, async () => await turn("project_milestone", { summary: "errors exit 2", evidence: "node sum.js x exited 2" }), () => failing));
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the failure", async () => (await session.project()).status === "failed");
+    const failed = await session.project(), stored = failed.model;
+    assert.match(failed.error!, /^M2 failed its gates in round 3, the last of 3: critic REVISE/);
+    failing = false;
+    session.ctx.model = undefined;
+    await session.commands.teamwork.handler("resume sum-cli the error path is covered now", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project sum-cli \(was failed\); a fresh Project Orchestrator runs it/);
+    assert.deepEqual((await session.project()).model, stored, "with no model selected the stored one stays");
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    const done = await session.project(), m2 = done.milestones![1];
+    assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
+    assert.deepEqual(m2.gates!.map((round) => [round.round, round.success ?? false, round.pass]), [[1, false, false], [2, false, false], [3, false, false], [4, false, true], [4, true, true]]);
+    assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /It had failed: M2 failed its gates in round 3[\s\S]*the error path is covered now[\s\S]*M2 gets 3 more gate rounds/);
+    const progress = agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md");
+    await session.until("the Done section", async () => (await readFile(progress, "utf8")).includes("## Done"));
+    assert.match(await readFile(progress, "utf8"), /- Round 3\/6 gates [^\n]*FAIL: critic REVISE[\s\S]*- Round 4\/6 gates [^\n]*PASS/);
+  } finally { await session.close(); }
+});
+
+test("/teamwork resume brings back a project its orchestrator failed with project_fail, and refuses one that is a draft, runs or is unknown", async () => {
+  const seen: string[] = [];
+  const session = await runnerSession(resumingOrchestrator(seen, async () => await turn("project_fail", { reason: "cargo is not cached and the network is denied" })));
+  try {
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Teamwork project sum-cli is draft; only a blocked, failed, stopped project resumes$/);
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the failure", async () => (await session.project()).status === "failed");
+    assert.equal((await session.project()).milestones![0].status, "done");
+    await session.commands.teamwork.handler("resume sum-cli cargo is cached now", session.ctx);
+    assert.equal((await session.project()).status, "running");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Teamwork project sum-cli is running; only a blocked, failed, stopped project resumes$/);
+    await session.commands.teamwork.handler("resume nope", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Unknown teamwork project nope$/);
+    await session.until("the project's end", async () => (await session.project()).status === "done");
+    assert.deepEqual((await session.project()).milestones!.map((milestone) => milestone.status), ["done", "done"]);
+    assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /It had failed: cargo is not cached and the network is denied\.[\s\S]*cargo is cached now/);
+  } finally { await session.close(); }
+});
 
 /** Opens /teamwork's pane on the session's real pane source, once its project row shows its current workflow, and runs `act` on it. */
 async function inPane<T>(session: Awaited<ReturnType<typeof runnerSession>>, act: (pane: any) => Promise<T>): Promise<T> {

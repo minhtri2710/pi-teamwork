@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
-import { tournamentKind, type Project } from "./project-runner.ts";
+import { progressMarkdown, tournamentKind, type Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
@@ -151,3 +151,25 @@ test("projectLines shows a failed project's error and its open milestone failed,
   assert.deepEqual(projectLines(fresh, [], 0).map((line) => line.text).slice(0, 2), ["◆ sum-cli · running · demo", "○ no plan yet"]);
   assert.equal(projectHead(fresh, []), "◆ sum-cli · planning");
 });
+
+test("a blocked project shows what stops it, what it needs and how to resume, and its open milestone waits instead of running", () => {
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "blocked", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, current: "M2",
+    blocker: { reason: "cargo fetch fails: the sandbox denies network", needs: "approve fetching the crates Cargo.lock pins" },
+    milestones: [
+      { id: "M1", title: "Sum", goal: "g", requirements: ["R1"], status: "done", endedAt: 1_000, summary: "sums", evidence: "node --test" },
+      { id: "M2", title: "Errors", goal: "g", requirements: ["R2"], status: "running", maxRounds: 6, gates: [{ round: 3, workflow: "g3", pass: false, at: 0, verdicts: [{ role: "critic", verdict: "REVISE" }] }] },
+    ] };
+  assert.deepEqual(projectLines(project, [], 999_999).slice(0, 6).map((line) => [line.kind, line.text]), [
+    ["header", "◆ sum-cli · M2/2 · blocked · demo · 1m05s"],
+    ["warning", "Blocked: cargo fetch fails: the sandbox denies network"],
+    ["warning", "Needs: approve fetching the crates Cargo.lock pins"],
+    ["detail", "Resume with /teamwork resume sum-cli [note]"],
+    ["done", "✓ M1 Sum"],
+    ["approval", "! M2 Errors · round 3/6 · critic REVISE"],
+  ]);
+  const progress = progressMarkdown(project);
+  assert.match(progress, /## M1: Sum\n\nDone /, "the done milestone stays");
+  assert.match(progress, /## M2: Errors \(not done\)\n\nGate rounds:\n\n- Round 3\/6 gates/);
+  assert.match(progress, /## Blocked\n\nWaiting for the user since \S+Z\.\n\nReason: cargo fetch fails: the sandbox denies network\n\nNeeds: approve fetching the crates Cargo\.lock pins\n\nOnce it is approved or ready, resume with `\/teamwork resume sum-cli \[note\]`/);
+});
+
