@@ -971,7 +971,7 @@ test("without UI a proposal stays a draft until /teamwork approve, and an approv
     await session.commands.teamwork.handler("projects", session.ctx);
     assert.equal(session.notes.at(-1), `sum-cli · approved · demo · 2 requirements · ${project.requestPath}`);
     await session.commands.teamwork.handler("status", session.ctx);
-    assert.equal(session.notes.at(-1), "◆ sum-cli · approved · demo\n\nMilestones\n  ○ no plan yet\n\nFiles\n  .teamwork/sum-cli/{request,plan,progress}.md");
+    assert.equal(session.notes.at(-1), "◆ sum-cli · approved · demo\n\nMilestones\n  ○ no plan yet\n\nFiles\n  .teamwork/sum-cli/{request,plan,progress}.md\n\nRecent traces:\nNo telemetry: a session without a directory records none.");
     await assert.rejects(session.propose(), /already approved/);
     await session.commands.teamwork.handler("approve nothere", session.ctx);
     assert.match(session.notes.at(-1)!, /Unknown teamwork project nothere/);
@@ -1973,4 +1973,64 @@ test("with every model of its level in cooldown the project blocks instead of fa
       assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /^faux-1 [\s\S]*It was blocked: The orchestrator's run ended without an answer[\s\S]*The user's decision, which they approved for this project and you follow:\\nfaux-1's limit has reset; go on with it/);
     } finally { await session.close(); }
   });
+});
+
+test("a gate task whose worker model hits 429 model_cooldown retries on the next model of its level: the round is not lost and the project ends done", async () => {
+  await withFauxLevels(async () => {
+    const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+    const session = await runnerSession((async (context: any, _options: unknown, _state: unknown, model: { id: string }) => {
+      const gate = gateOf(context);
+      if (gate === "critic" && model.id === "faux-1") return fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 model_cooldown: all credentials for faux-1 are cooling down" });
+      if (gate) return await turn(PASSING[gate]);
+      const last = context.messages.at(-1);
+      if (last.role === "user" && lastText(context).includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "All", goal: "sum.js sums and rejects non-integers", requirements: ["R1", "R2"] }] });
+      if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed" });
+      return await turn("nothing to do");
+    }) as any);
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      // The harness retries a 429 three times (2 s, 4 s, 8 s) before the run settles as a model error.
+      await session.until("the project's end", async () => (await session.project()).status !== "running", 40000);
+      const project = await session.project(), state = await session.state();
+      assert.equal(project.status, "done");
+      assert.deepEqual(project.milestones![0].gates!.map((round) => `${round.round}${round.success ? " success" : ""} ${round.pass ? "PASS" : "FAIL"}`), ["1 PASS", "1 success PASS"], "the cooldown cost no gate round");
+      const gate = state.workflows.find((item) => item.gate && !item.gate.success)!, critic = gate.tasks.find((task) => task.role === "critic")!;
+      assert.deepEqual([gate.status, critic.status, critic.provider, critic.modelId, critic.attemptedModels, critic.error], ["done", "done", "faux", "faux-2", ["faux/faux-1"], undefined]);
+      const jobs = state.jobs.filter((job) => job.workflowId === gate.id && job.taskIndex === gate.tasks.indexOf(critic));
+      assert.deepEqual(jobs.map((job) => job.status), ["failed", "done"], "the failed worker's job keeps its error, a fresh one ran on faux-2");
+      assert.match(jobs[0].error!, /^model_error: .*429 model_cooldown/);
+      assert.equal(critic.jobId, jobs[1].id);
+      assert.ok(!session.sent.some((item) => /failed|blocked/.test(item.message.content)), "the session never heard of a failure");
+      await session.commands.teamwork.handler("status", session.ctx);
+      assert.match(session.notes.at(-1)!, /\n\nRecent traces:\nNo telemetry: a session without a directory records none\.$/);
+    } finally { await session.close(); }
+  });
+});
+
+test("/teamwork status ends with the session's recent durable traces, and a telemetry file that cannot be read is reported in place", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { databasePath } = await import("@minhtri2710/pi-durable-shared/session-store");
+  const { fauxProvider } = await import("@earendil-works/pi-ai");
+  const { default: teamwork } = await import("./index.ts");
+  const dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-traces-"));
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, notes: string[] = [];
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: () => {} } as any);
+  const faux = fauxProvider({ models: [{ id: "faux-1" }] }), model = faux.getModel();
+  faux.setResponses([async () => await turn("looked")]);
+  const registry = { getAll: () => faux.models, find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+  const sid = `disk-${crypto.randomUUID()}`;
+  const ctx = { ...context(sid), sessionManager: { getSessionId: () => sid, getSessionDir: () => dir }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {}, setWidget: () => {}, notify: (text: string) => notes.push(text) } };
+  try {
+    await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "explorer", task: "look" }] }, undefined, undefined, ctx);
+    // A runtime's last second of telemetry is flushed when it closes.
+    await on.session_shutdown({ reason: "quit" }, ctx);
+    on.session_start({}, ctx);
+    await commands.teamwork.handler("status", ctx);
+    assert.match(notes.at(-1)!, /^Workflow \w+ · single · done[\s\S]*\n\nRecent traces:\npi\.durable\./);
+    await on.session_shutdown({ reason: "quit" }, ctx);
+    await writeFile(databasePath(ctx, "pi-teamwork").telemetryPath!, "not a database".repeat(100));
+    on.session_start({}, ctx);
+    await commands.teamwork.handler("status", ctx);
+    assert.match(notes.at(-1)!, /^Workflow \w+ · single · done[\s\S]*\n\nRecent traces:\nunavailable: /);
+  } finally { await on.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
 });

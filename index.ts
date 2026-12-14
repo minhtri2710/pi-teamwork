@@ -15,6 +15,7 @@ import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { readLevels, resolveLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, JUDGMENT, NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -32,14 +33,14 @@ import { currentWorkflow, projectHead, projectLines, workflowKind } from "./proj
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, fallbackModel, isTransientModelError, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
 const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview; teamwork_project_resume only after the user decided how a blocked project goes on." } };
 const MAX_CONCURRENCY = 4;
 const MAX_WORKFLOWS = 50;
 type Job = { id: string; workflowId: string; taskIndex: number; prompt: string; conversationId: number; submissionId?: number; status: "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string; gateNote?: string };
-type Task = { role: string; task: string; instructions: string; tools: string[]; owns?: string[]; scratch?: string; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string };
+type Task = { role: string; task: string; instructions: string; tools: string[]; owns?: string[]; scratch?: string; provider: string; modelId: string; thinkingLevel: ModelThinkingLevel; cwd?: string; branch?: string; resume?: number; status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; jobId?: string; output?: string; error?: string; gateNote?: string; /** Models (provider/id) its workers failed on with a transient error: a fallback skips them. */ attemptedModels?: string[] };
 export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
 /** A workflow a project orchestrator delegated names its project and that orchestrator's conversation, which gets its report; a gate workflow also names what it judges, and the runtime acts on its verdict. */
 type Workflow = { messages?: PeerMessage[]; id: string; project?: string; orchestratorConversation?: number; gate?: GateTag; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
@@ -112,6 +113,19 @@ async function runEntries(conversation: { entries: Conversation["entries"] }, fi
   } while (cursor);
   return entries;
 }
+/**
+ * After a task's worker failed on its model with a transient error: the task goes back to pending on the next model of the
+ * levels that list it (`fallbackModel`), skipping those tried, so the next drive starts a fresh worker there in the same
+ * directory, owns and scratch. False, and the task untouched, when none is left or its model is in no level.
+ */
+function switchTaskModel(runtime: DurableRuntime, task: Task) {
+  const registry = (runtime as DrivableRuntime).modelRegistry, attempted = [...new Set([...(task.attemptedModels ?? []), `${task.provider}/${task.modelId}`])];
+  const next = registry && fallbackModel(readLevels(), registry, { provider: task.provider, modelId: task.modelId }, attempted);
+  if (!next) return false;
+  Object.assign(task, { provider: next.provider, modelId: next.modelId, attemptedModels: attempted, status: "pending", ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
+  for (const key of ["jobId", "startedAt", "endedAt", "output", "error", "gateNote"] as const) delete task[key];
+  return true;
+}
 async function settleJob(runtime: DurableRuntime, job: Job) {
   const { harness } = runtime;
   if (runtime.settling.has(job.id)) return;
@@ -154,7 +168,9 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
       if (finalStatus === "done" && gateNote) current.gateNote = gateNote;
       else delete current.gateNote;
       if (workflowTask?.jobId === current.id && outcome) {
-        // A failed workflow's task takes the job's own outcome, failed or aborted, in settleWorkflowTask.
+        // A worker that failed on its model for a while (not a follow-up, which keeps its conversation) retries on another;
+        // its job stays failed with the error. A failed workflow's task takes the job's own outcome, in settleWorkflowTask.
+        if (finalStatus === "failed" && outcome.status === "running" && workflowTask.resume === undefined && settled.status === "unanswered" && isTransientModelError(settled.reason, settled.detail) && switchTaskModel(runtime, workflowTask)) return;
         if (outcome.status === "cancelling") {
           workflowTask.status = "aborted";
           workflowTask.endedAt = current.endedAt;
@@ -489,6 +505,7 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     lines.push({ kind: approvals.length ? "approval" : task.status, text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval" : task.status}${time ? `  ${time}` : ""}`, ...(job ? { dim: `job ${job.id}` } : {}) });
     if (task.status === "pending") lines.push({ kind: "detail", text: `   ${brief(task.task)}` });
     if (task.error) lines.push({ kind: "failed", text: `   ${task.error}` });
+    if (task.attemptedModels?.length) lines.push({ kind: "detail", text: `   on ${task.provider}/${task.modelId} after a temporary error on ${task.attemptedModels.join(", ")}` });
     // The command first, so a narrow pane cuts the commands' names rather than what waits.
     if (task.gateNote) lines.push({ kind: "warning", text: `   [gate warning: ${task.gateNote}]` });
     for (const approval of approvals) lines.push({ kind: "approval", text: `   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · answer it in its prompt` });
@@ -964,7 +981,10 @@ export default function (pi: ExtensionAPI) {
       await openTeamworkPane(ctx, paneSource(await openRuntime(ctx)));
     } else if (input === "status" || !input) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { ctx.ui.notify("No teamwork workflows.", "info"); return; }
-      ctx.ui.notify(await workflowStatus(await openRuntime(ctx)), "info");
+      const status = await workflowStatus(await openRuntime(ctx));
+      // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
+      const traces = await durableTraces(ctx, "pi-teamwork", 3).catch((error) => `unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      ctx.ui.notify(`${status}\n\nRecent traces:\n${traces}`, "info");
     } else if (input === "cancel") {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { ctx.ui.notify("No active Durable workflows.", "info"); return; }
       await cancelWorkflows(await openRuntime(ctx));
