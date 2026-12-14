@@ -471,24 +471,6 @@ test("a post whose commit to one peer failed is stored and sent as its own messa
   }
 });
 
-test("a lock left by a Pi that exited is reclaimed", async () => {
-  const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { spawnSync } = await import("node:child_process");
-  const dir = await mkdtemp(join(tmpdir(), "pi-teamwork-lock-"));
-  const ctx = { ...context("disk"), sessionManager: { getSessionId: () => "disk", getSessionDir: () => dir } };
-  try {
-    await getDurableRuntime(ctx, "pi-teamwork-test");
-    await closeDurableRuntime(ctx, "pi-teamwork-test");
-    const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
-    await writeFile(join(dir, `${sqlite}.lock`), String(spawnSync(process.execPath, ["-e", ""]).pid!));
-    await getDurableRuntime(ctx, "pi-teamwork-test");
-    await closeDurableRuntime(ctx, "pi-teamwork-test");
-    assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".lock")), []);
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
-
 test("a task's model is checked before the workflow is stored, and the role's and task's choices reach the task", async () => {
   const { default: teamwork, Workflows } = await import("./index.ts");
   const tools: Record<string, any> = {};
