@@ -1774,3 +1774,30 @@ test("a built-in role's task gets skill_search while a worker extension offers i
   }
 });
 
+
+test("a task's or role's level picks the first available model of pi-utils.json levels; a named model wins and an unset level falls through", async () => {
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const levelsFile = agentJoin(AGENT_DIR, "pi-utils.json");
+  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "nokey/x" }, { model: "faux/big", thinking: "high" }], easy: [{ model: "faux/tiny", thinking: "low" }] } }));
+  const { default: teamwork, Workflows } = await import("./index.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
+  try {
+    await tools.teamwork_define_role.execute("id", { name: "light", instructions: "do", tools: ["read"], level: "easy" }, undefined, undefined, ctx);
+    await tools.teamwork_define_role.execute("id", { name: "pinned", instructions: "do", tools: ["read"], model: "faux/role", level: "easy" }, undefined, undefined, ctx);
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, tasks: [
+      { role: "explorer", task: "a", level: "hard" },
+      { role: "explorer", task: "b", level: "hard", model: "faux/named" },
+      { role: "explorer", task: "c", level: "medium" },
+      { role: "light", task: "d" },
+      { role: "light", task: "e", level: "hard", thinking: "off" },
+      { role: "pinned", task: "f" },
+    ] }, AbortSignal.abort(), undefined, ctx), /continues in the background/);
+    const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+    const stored = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0].tasks.map((task) => `${task.provider}/${task.modelId}:${task.thinkingLevel}`);
+    assert.deepEqual(stored, ["faux/big:high", "faux/named:medium", "faux/m:medium", "faux/tiny:low", "faux/big:off", "faux/role:medium"]);
+    await closeDurableRuntime(ctx, "pi-teamwork");
+  } finally { rmSync(levelsFile, { force: true }); }
+});
+

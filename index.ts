@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { readLevels, resolveLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
@@ -31,7 +32,7 @@ import { currentWorkflow, projectHead, projectLines } from "./project-view.ts";
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
 const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview." } };
@@ -42,7 +43,7 @@ type Task = { role: string; task: string; instructions: string; tools: string[];
 export type PeerMessage = { seq: number; from: string; to: string; text: string; timestamp: number };
 /** A workflow a project orchestrator delegated names its project and that orchestrator's conversation, which gets its report; a gate workflow also names what it judges, and the runtime acts on its verdict. */
 type Workflow = { messages?: PeerMessage[]; id: string; project?: string; orchestratorConversation?: number; gate?: GateTag; mode: "single" | "parallel" | "chain"; cwd: string; async?: boolean; notified?: boolean; compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode; review?: boolean; testCommand?: string; reviewModel?: string; reviewThinking?: ModelThinkingLevel; tasks: Task[]; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; startedAt?: number; error?: string };
-type Role = { instructions: string; tools: string[]; model?: string; thinking?: ModelThinkingLevel };
+type Role = { instructions: string; tools: string[]; model?: string; level?: TaskLevel; thinking?: ModelThinkingLevel };
 export type WorkflowsState = { jobs: Job[]; workflows: Workflow[]; roles?: Record<string, Role>; projects?: Project[] } & Record<string, JsonValue>;
 export const Workflows = defineDoc<WorkflowsState>({ kind: "teamwork.workflows", version: 1, scope: "session", initial: () => ({ jobs: [], workflows: [] }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
 const DEFAULT_ROLES = new Map<string, Role>([
@@ -59,7 +60,7 @@ const DEFAULT_ROLES = new Map<string, Role>([
 ]);
 /** Roles that write only to their scratch directory unless their task names owns: they test what others wrote and never edit it. */
 const SCRATCH_ONLY = new Set(["challenger", "verifier"]);
-const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
+const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48 }), instructions: Type.String({ minLength: 1, maxLength: 8000 }), tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }))), model: Type.Optional(ModelSchema), level: Type.Optional(LevelSchema), thinking: Type.Optional(ThinkingSchema) });
 const SendSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32, description: "A finished task's job id, from the workflow report or teamwork_status" }), message: Type.String({ minLength: 1, maxLength: 12000 }) });
 const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })), entryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show only this entry, in full: a [system] entry's whole prompt and tool descriptions" })) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
@@ -715,14 +716,18 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   if (!session) throw new Error("Select a Pi model before starting a Durable worker");
   // Checked like a task's model, so a typo or a model without credentials starts nothing.
   if (params.reviewModel) resolveModel(env.modelRegistry, params.reviewModel);
+  const levels = readLevels();
   const tasks: Task[] = await Promise.all(params.tasks.map(async (task) => {
     const role = roles.get(task.role);
     if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
     // The task's tools replace the role's; the expanded names are what the worker gets. A custom role keeps its list as given.
     const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools))).map((tool) => tool.name);
-    // Task over role over session, checked here so a model that is missing or has no credentials starts nothing.
-    const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model, task.model));
-    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd), tools, ...(task.owns ? { owns: normalizeOwned(env.cwd, task.owns) } : SCRATCH_ONLY.has(task.role) ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking, task.thinking), status: "pending" as const };
+    // Task over role over session, each a named model over its level's first available one, checked here so a model that is
+    // missing or has no credentials starts nothing; a level with no available model falls through to the next choice.
+    const taskLevel = task.model ? undefined : resolveLevel(env.modelRegistry, task.level, levels);
+    const roleLevel = task.model || taskLevel || role.model ? undefined : resolveLevel(env.modelRegistry, role.level, levels);
+    const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model ?? roleLevel?.spec, task.model ?? taskLevel?.spec));
+    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd), tools, ...(task.owns ? { owns: normalizeOwned(env.cwd, task.owns) } : SCRATCH_ONLY.has(task.role) ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking ?? roleLevel?.thinking, task.thinking ?? taskLevel?.thinking), status: "pending" as const };
   }));
   if (params.mode === "parallel") {
     const names = peerNames(tasks), [conflict] = ownershipConflicts(tasks.map((task, index) => ({ name: names[index], owns: task.owns })));
@@ -820,7 +825,7 @@ export default function (pi: ExtensionAPI) {
       await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows);
         // Assigned, then written through the draft: a write into the fresh object itself would not be recorded.
         state.roles ??= {};
-        state.roles[params.name] = { instructions: params.instructions, tools, ...(params.model ? { model: params.model } : {}), ...(params.thinking ? { thinking: params.thinking } : {}) };
+        state.roles[params.name] = { instructions: params.instructions, tools, ...(params.model ? { model: params.model } : {}), ...(params.level ? { level: params.level } : {}), ...(params.thinking ? { thinking: params.thinking } : {}) };
       }, BACKGROUND_CONTEXT);
       return { content: [{ type: "text", text: `Defined teamwork role ${params.name}.` }], details: { name: params.name, tools } };
     },

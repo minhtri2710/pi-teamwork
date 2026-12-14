@@ -12,6 +12,7 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
@@ -19,8 +20,9 @@ import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
 
 export const ThinkingSchema = Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
 export const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });
+export const LevelSchema = Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description: "Difficulty: the first available model of this configured level, used when no model is named; unset or none available: the next choice" });
 /** One task of a workflow, as teamwork_workflow and project_delegate take it. */
-export const WorkTaskSchema = Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), thinking: Type.Optional(ThinkingSchema) });
+export const WorkTaskSchema = Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), level: Type.Optional(LevelSchema), thinking: Type.Optional(ThinkingSchema) });
 const ModeSchema = Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]);
 /** Tasks of one workflow at most, and active task slots across workflows. */
 export const MAX_TASKS = 8;
