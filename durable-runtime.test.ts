@@ -5,6 +5,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { registerLevelsProvider, type LevelsConfig } from "@minhtri2710/pi-durable-shared/levels";
 import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
 import { tmpdir as agentTmp } from "node:os";
 import { join as agentJoin } from "node:path";
@@ -109,21 +110,24 @@ test("cancel aborts every job at once, so a long tool call holds no other worker
   await closeDurableRuntime(ctx, "pi-teamwork-test");
 });
 
-test("status names a parked approval and a stopped worker's uncommitted files", async () => {
+test("status names a parked approval and the files a stopped worker changed, not those dirty before it started", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { describeWorkflow, groupParked } = await import("./index.ts");
   const { plainDetail } = await import("./pane.ts");
+  const { snapshotTree } = await import("./project-runner.ts");
   const repo = await mkdtemp(join(tmpdir(), "teamwork-"));
   try {
     execFileSync("git", ["init", "-q", repo]);
+    await writeFile(join(repo, "before.txt"), "the user's own change");
+    const baseline = await snapshotTree(repo) as { tree: string };
     await writeFile(join(repo, "a.txt"), "partial");
     const ctx = context(`memory-${crypto.randomUUID()}`);
     const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
     const task = (status: string, jobId?: string) => ({ role: "worker", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: [], status, ...(jobId ? { jobId } : {}) });
-    const workflow = { id: "w", mode: "parallel", cwd: repo, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
+    const workflow = { id: "w", mode: "parallel", cwd: repo, baseline: baseline.tree, status: "failed", tasks: [task("running", "j1"), task("aborted")] } as any;
     const state = { workflows: [workflow], jobs: [{ id: "j1", workflowId: "w", taskIndex: 0, prompt: "t", conversationId: 99, submissionId: 1, status: "running" }] } as any;
     // One worker parks two parallel calls; both are listed, oldest first.
     const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
@@ -134,8 +138,14 @@ test("status names a parked approval and a stopped worker's uncommitted files", 
     assert.match(text, /worker #1  awaiting approval  job j1/);
     assert.match(text, /teamwork:12 waits: rm -rf build[^\n]*\n[^\n]*teamwork:14 waits: git push/);
     assert.match(text, /1 running, 0 queued/);
-    assert.match(text, /: 1 uncommitted file\b/);
-    assert.equal(lines.find((line) => line.text.includes("uncommitted file"))!.kind, "detail");
+    assert.ok(text.includes(`${repo}: 1 file changed since the workflow started, uncommitted: a.txt`), text);
+    assert.doesNotMatch(text, /before\.txt/, "a file dirty before the launch is not the worker's");
+    assert.equal(lines.find((line) => line.text.includes("changed since the workflow started"))!.kind, "detail");
+    // Once the user's file changes again during the run, it counts.
+    await writeFile(join(repo, "before.txt"), "changed while it ran");
+    assert.match(plainDetail(await describeWorkflow(runtime, workflow, state, parked)), /2 files changed since the workflow started, uncommitted: a\.txt, before\.txt/);
+    // Nothing changed since launch: nothing is reported, though the repository is dirty.
+    assert.doesNotMatch(plainDetail(await describeWorkflow(runtime, { ...workflow, baseline: (await snapshotTree(repo) as { tree: string }).tree }, state, parked)), /Uncommitted changes/);
     await closeDurableRuntime(ctx, "pi-teamwork-test");
   } finally {
     await rm(repo, { recursive: true, force: true });
@@ -705,7 +715,7 @@ test("an async workflow that did not finish reports a stopped worker's uncommitt
     }, BACKGROUND_CONTEXT);
     await on.agent_settled({}, ctx);
     assert.equal(sent.length, 1);
-    assert.match(sent[0].message.content, /cancelled1[\s\S]*Uncommitted changes[\s\S]*: 1 uncommitted file\b/);
+    assert.match(sent[0].message.content, /cancelled1[\s\S]*Uncommitted changes[\s\S]*: 1 file uncommitted \(no launch snapshot, so changes made before the workflow may be among them\)/);
   } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await rm(repo, { recursive: true, force: true }); }
 });
 
@@ -1237,6 +1247,7 @@ const PASSING: Record<string, string> = { critic: "No findings.\nVERDICT: APPROV
 
 test("an approved project runs: its orchestrator plans, delegates, gets the report, hands each milestone to a fresh orchestrator and ends done", async () => {
   const { readFile } = await import("node:fs/promises");
+  const { execFileSync } = await import("node:child_process");
   const seen: string[] = [];
   const session = await runnerSession(async (context: any) => {
     if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
@@ -1261,13 +1272,18 @@ test("an approved project runs: its orchestrator plans, delegates, gets the repo
     const project = await session.project(), workflow = (await session.state()).workflows.find((item) => item.project === "sum-cli")!;
     assert.deepEqual(project.milestones!.map((milestone) => [milestone.id, milestone.status, milestone.workflows ?? []]), [["M1", "done", [workflow.id]], ["M2", "done", []]]);
     const gates = (await session.state()).workflows.filter((item) => item.gate);
-    assert.deepEqual(gates.map((item) => [item.gate, item.mode, item.tasks.map((task) => task.role), item.orchestratorConversation]), [[{ milestone: "M1", round: 1 }, "chain", ["critic", "challenger", "auditor"], first], [{ milestone: "M2", round: 1 }, "chain", ["critic", "challenger", "auditor"], second], [{ milestone: "M2", round: 1, success: true }, "single", ["auditor"], second]]);
+    // Nothing was written, so each submission snapshots git's empty tree.
+    const empty = execFileSync("git", ["-C", project.cwd, "hash-object", "-t", "tree", "/dev/null"], { encoding: "utf8" }).trim();
+    assert.deepEqual(gates.map((item) => [item.gate, item.mode, item.tasks.map((task) => task.role), item.orchestratorConversation]), [[{ milestone: "M1", round: 1, tree: empty }, "parallel", ["critic", "challenger", "auditor"], first], [{ milestone: "M2", round: 1, tree: empty }, "parallel", ["critic", "challenger", "auditor"], second], [{ milestone: "M2", round: 1, success: true, tree: empty }, "single", ["auditor"], second]]);
     const [critic, challenger, auditor] = gates[0].tasks;
-    for (const task of gates[0].tasks) for (const part of [project.requestPath, "plan.md", "sum.js sums its integer arguments", "R1 sums integers", "Summary: sum.js sums", "Evidence: node --test passed", "git diff"]) assert.ok(task.task.includes(part), `the ${task.role} is told ${part}`);
+    for (const task of gates[0].tasks) for (const part of [project.requestPath, "plan.md", "sum.js sums its integer arguments", "R1 sums integers", "Summary: sum.js sums", "Evidence: node --test passed", "git diff", "SUMMARY: <your blocking findings"]) assert.ok(task.task.includes(part), `the ${task.role} is told ${part}`);
     assert.match(critic.task, /VERDICT: APPROVE/);
+    assert.match(challenger.task, /FAIL only for a reproducible regression or bug the milestone's change introduced[\s\S]*pre-existing[\s\S]*Risk Notes and does not fail[\s\S]*re-run the cases that failed in the previous round/, "the challenger fails only on what the change broke");
+    assert.match(auditor.task, /Judge only the evidence and the integrity mode[\s\S]*never FAIL for it/, "the auditor leaves behaviour bugs to the critic and the challenger");
     assert.deepEqual(challenger.owns, [], "the challenger writes only to its scratch directory");
+    for (const task of gates[0].tasks) assert.ok(!task.instructions.includes("teamwork_message") && !task.branch, `the ${task.role} judges alone, in the shared directory`);
     assert.ok(auditor.task.includes(MODE_RULES.demo), "the auditor is held to the mode's rule text");
-    for (const part of ["R1: sums integers (tests: node --test)", "R2: rejects non-integers with exit 2 (tests: node --test)", "A1: node sum.js 1 2 prints 3", MODE_RULES.demo, "VERDICT: PASS"]) assert.ok(gates[2].tasks[0].task.includes(part), `the Success Auditor is told ${part}`);
+    for (const part of ["R1: sums integers (tests: node --test)", "R2: rejects non-integers with exit 2 (tests: node --test)", "A1: node sum.js 1 2 prints 3", MODE_RULES.demo, "VERDICT: PASS", "SUMMARY: <your blocking findings"]) assert.ok(gates[2].tasks[0].task.includes(part), `the Success Auditor is told ${part}`);
     assert.deepEqual(project.milestones!.map((milestone) => milestone.gates?.map((round) => [round.round, round.workflow, round.success ?? false, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`)])), [[[1, gates[0].id, false, true, ["critic APPROVE", "challenger PASS", "auditor PASS"]]], [[1, gates[1].id, false, true, ["critic APPROVE", "challenger PASS", "auditor PASS"]], [1, gates[2].id, true, true, ["auditor PASS"]]]]);
     assert.equal(workflow.orchestratorConversation, first);
     const firstContext = JSON.stringify((await (await session.runtime.harness.conversation(first as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages);
@@ -1588,7 +1604,7 @@ test("a math project: a prover without owns owns proof.md, the verifier gates fi
   const seen: string[] = [];
   const session = await runnerSession(async (context: any) => {
     const last = context.messages.at(-1), text = lastText(context), gate = gateOf(context);
-    if (gate) return await turn(gate === "verifier" && !/round 2 of/.test(JSON.stringify(context.messages)) ? "Step 3 does not follow: n = 0 is not covered.\nVERDICT: FAIL" : PASSING[gate]);
+    if (gate) return await turn(gate === "verifier" && !/round 2 of/.test(JSON.stringify(context.messages)) ? "Step 3 does not follow: n = 0 is not covered.\nSUMMARY: step 3 does not cover n = 0\nVERDICT: FAIL" : PASSING[gate]);
     if (!isOrchestrator(context)) return last.role === "user" ? await turn("write", { path: ".teamwork/sum-cli/proof.md", content: "# Proof\n1. Base case n = 1.\n2. Induction step.\n" }) : await turn("wrote proof.md");
     if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "Proof", goal: "proof.md proves the statement", requirements: ["R1", "R2"] }] });
     if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "prover", task: "Prove it by induction" }] });
@@ -1607,7 +1623,7 @@ test("a math project: a prover without owns owns proof.md, the verifier gates fi
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["verifier", []], ["critic", undefined], ["auditor", undefined]], [["verifier", []], ["critic", undefined], ["auditor", undefined]]], "the verifier writes only to its scratch directory");
     assert.deepEqual((await session.project()).milestones![0].gates!.map((round) => [round.round, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")]), [[1, false, "verifier FAIL, critic APPROVE, auditor PASS"], [2, true, "verifier PASS, critic APPROVE, auditor PASS"], [2, true, "auditor PASS"]]);
     assert.equal(seen.length, 1);
-    assert.match(seen[0], /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: verifier FAIL, critic APPROVE, auditor PASS/);
+    assert.match(seen[0], /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: verifier FAIL \(step 3 does not cover n = 0\), critic APPROVE, auditor PASS/);
     assert.match(seen[0], /### verifier \[done\]\\nStep 3 does not follow/);
     assert.ok(gates[0].tasks[0].task.includes(`The project delivers ${proof}`));
   } finally { await session.close(); }
@@ -1748,20 +1764,26 @@ test("a passed gate whose acting commit fails after recording the verdict in it 
 });
 
 test("a gate that asks for changes sends its findings to the same orchestrator, the milestone stays running, and round 2 is accepted", async () => {
-  const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "sum.js:3 ignores negative numbers\nVERDICT: REVISE" : PASSING[gate]);
+  const session = await gateSession((gate, round) => gate === "critic" && round === 1 ? "## Review Summary\nsum.js:3 ignores negative numbers\nSUMMARY: sum.js:3 ignores negative numbers.\nVERDICT: REVISE" : PASSING[gate]);
   try {
     const first = (await session.project()).orchestrator!.conversationId;
     await ending(session);
     assert.equal((await session.project()).status, "done");
     assert.equal((await session.project()).orchestrator!.conversationId, first, "the findings went back to the orchestrator that submitted");
-    assert.deepEqual(await session.rounds(), ["1 FAIL: critic REVISE, challenger PASS, auditor PASS", "2 PASS: critic APPROVE, challenger PASS, auditor PASS", "2 success PASS: auditor PASS"], "the chain ran every gate although the critic failed");
+    assert.deepEqual(await session.rounds(), ["1 FAIL: critic REVISE, challenger PASS, auditor PASS", "2 PASS: critic APPROVE, challenger PASS, auditor PASS", "2 success PASS: auditor PASS"], "every gate ran although the critic failed");
     assert.equal(session.seen.length, 1);
     assert.equal(session.seen[0].status, "running");
-    assert.match(session.seen[0].text, /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: critic REVISE, challenger PASS, auditor PASS\. Fix the findings by delegating with project_delegate/);
-    assert.match(session.seen[0].text, /### critic \[done\]\\nsum\.js:3 ignores negative numbers/);
+    assert.match(session.seen[0].text, /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: critic REVISE \(sum\.js:3 ignores negative numbers\), challenger PASS, auditor PASS\. Fix the findings by delegating with project_delegate/);
+    assert.match(session.seen[0].text, /### critic \[done\]\\n## Review Summary\\nsum\.js:3 ignores negative numbers/);
     assert.doesNotMatch(session.seen[0].text, /### challenger/, "only the failing gates' findings are sent");
+    const [round1, round2] = (await session.project()).milestones![0].gates!;
+    assert.match(round1.tree!, /^[0-9a-f]{40}$/, "each submission is snapshotted");
+    const second = (await session.state()).workflows.find((item) => item.gate && item.gate.round === 2 && !item.gate.success)!;
+    assert.equal(second.gate!.tree, round2.tree);
+    for (const task of second.tasks) for (const part of [`git diff ${round1.tree} ${round2.tree}`, "- critic REVISE: sum.js:3 ignores negative numbers", "- challenger PASS"]) assert.ok(task.task.includes(part), `the round-2 ${task.role} is told ${part}`);
+    for (const task of (await session.state()).workflows.find((item) => item.gate?.round === 1)!.tasks) assert.doesNotMatch(task.task, /Round 0|since round/, "round 1 has no earlier round");
     const progress = await session.progress();
-    assert.match(progress, /- Round 1\/3 gates \(workflow \w+, \S+Z\): FAIL: critic REVISE, challenger PASS, auditor PASS\n- Round 2\/3 gates \(workflow \w+, \S+Z\): PASS: /);
+    assert.match(progress, /- Round 1\/3 gates \(workflow \w+, \S+Z\): FAIL: critic REVISE \(sum\.js:3 ignores negative numbers\), challenger PASS, auditor PASS\n- Round 2\/3 gates \(workflow \w+, \S+Z\): PASS: /);
     // The session hears of the failed round once, without a turn, before the project's end.
     await session.until("the follow-ups", async () => session.sent.length >= 2);
     const told = () => session.sent.map((item) => item.message.content as string);
@@ -1788,18 +1810,19 @@ test("gates fail closed: a missing verdict and a gate whose task failed each fai
     await ending(session);
     assert.equal((await session.project()).status, "done");
     assert.deepEqual(await session.rounds(), ["1 FAIL: critic missing, challenger PASS, auditor PASS", "2 FAIL: critic APPROVE, challenger failed, auditor aborted", "3 PASS: critic APPROVE, challenger PASS, auditor PASS", "3 success PASS: auditor PASS"]);
-    assert.match(session.seen[1].text, /round 2 of 3: critic APPROVE, challenger failed, auditor aborted\. [^\n]*; that round is the last\./);
+    assert.match(session.seen[0].text, /round 1 of 3: critic missing \(no SUMMARY line; read workflow \w+\), challenger PASS, auditor PASS\./);
+    assert.match(session.seen[1].text, /round 2 of 3: critic APPROVE, challenger failed \(model_error: \\"provider down\\"\), auditor aborted\. [^\n]*; that round is the last\./);
     assert.match(session.seen[1].text, /### challenger \[failed\]\\nError: .*provider down/);
   } finally { await session.close(); }
 });
 
 test("a milestone whose gates fail 3 rounds fails the project with the reason, and the session hears of it", async () => {
-  const session = await gateSession((gate) => gate === "auditor" ? "The evidence was not reproduced.\nVERDICT: FAIL" : PASSING[gate]);
+  const session = await gateSession((gate) => gate === "auditor" ? "I now have a complete picture.\nSUMMARY: The evidence was not reproduced.\nVERDICT: FAIL" : PASSING[gate]);
   try {
     await ending(session);
     const project = await session.project();
     assert.equal(project.status, "failed");
-    assert.equal(project.error, "M1 failed its gates in round 3, the last of 3: critic APPROVE, challenger PASS, auditor FAIL");
+    assert.equal(project.error, "M1 failed its gates in round 3, the last of 3: critic APPROVE, challenger PASS, auditor FAIL (The evidence was not reproduced)");
     assert.equal(project.milestones![0].status, "running");
     assert.equal(session.seen.length, 2, "two failed rounds went back to the orchestrator, the third failed the project");
     assert.equal((await session.state()).workflows.filter((item) => item.gate?.success).length, 0, "no Success Auditor ran");
@@ -1808,23 +1831,23 @@ test("a milestone whose gates fail 3 rounds fails the project with the reason, a
     for (const round of [1, 2]) assert.match(session.sent[round - 1].message.content, new RegExp(`^Teamwork project sum-cli: milestone M1 \\(All\\) failed its gates in round ${round}/3: auditor FAIL: The evidence was not reproduced\\. Its orchestrator fixes the findings and submits again\\. See .*progress\\.md\\.$`));
     assert.match(session.sent[2].message.content, /Teamwork project sum-cli failed: M1 failed its gates in round 3, the last of 3/, "the last round is told by the project's failure, not as a round");
     const progress = await session.progress();
-    assert.match(progress, /## M1: All \(not done\)[\s\S]*Round 3\/3 gates [^\n]*FAIL: critic APPROVE, challenger PASS, auditor FAIL[\s\S]*## Failed/);
+    assert.match(progress, /## M1: All \(not done\)[\s\S]*Round 3\/3 gates [^\n]*FAIL: critic APPROVE, challenger PASS, auditor FAIL \(The evidence was not reproduced\)[\s\S]*## Failed/);
   } finally { await session.close(); }
 });
 
 test("after the last milestone a failing Success Auditor sends the orchestrator back; resubmitted, its PASS makes the project done", async () => {
-  const session = await gateSession((gate, round) => gate === "success" && round === 1 ? "R1: PASS node --test\nR2: FAIL node sum.js x exited 0\nA1: PASS printed 3\nVERDICT: FAIL" : gate === "success" && round === 2 ? "R1: PASS\nR2: PASS\nVERDICT: PASS" : PASSING[gate]);
+  const session = await gateSession((gate, round) => gate === "success" && round === 1 ? "R1: PASS node --test\nR2: FAIL node sum.js x exited 0\nA1: PASS printed 3\nSUMMARY: R2 fails: node sum.js x exited 0\nVERDICT: FAIL" : gate === "success" && round === 2 ? "R1: PASS\nR2: PASS\nVERDICT: PASS" : PASSING[gate]);
   try {
     await ending(session);
     assert.equal((await session.project()).status, "done");
     assert.deepEqual(await session.rounds(), ["1 PASS: critic APPROVE, challenger PASS, auditor PASS", "1 success FAIL: auditor FAIL", "2 PASS: critic APPROVE, challenger PASS, auditor PASS", "2 success FAIL: auditor PASS", "3 PASS: critic APPROVE, challenger PASS, auditor PASS", "3 success PASS: auditor PASS"], "an audit that skips an item fails, even with VERDICT: PASS");
-    assert.match(session.seen[0].text, /\[teamwork gate\] The Success Auditor failed project sum-cli in round 1 of 3: auditor FAIL; items R2 FAIL\./);
+    assert.match(session.seen[0].text, /\[teamwork gate\] The Success Auditor failed project sum-cli in round 1 of 3: auditor FAIL \(R2 fails: node sum\.js x exited 0\); items R2 FAIL\./);
     assert.match(session.seen[0].text, /R2: FAIL node sum\.js x exited 0/);
     assert.equal(session.seen[0].status, "running");
     assert.match(session.seen[1].text, /round 2 of 3: auditor PASS; items A1 missing\./);
     await session.until("the follow-ups", async () => session.sent.length >= 3);
     assert.deepEqual(session.sent.map((item) => [item.message.customType, item.options]), Array.from({ length: 3 }, () => ["pi-teamwork-project", { deliverAs: "followUp", triggerTurn: false }]));
-    assert.match(session.sent[0].message.content, /^Teamwork project sum-cli: the Success Auditor failed project sum-cli in round 1\/3: items R2 FAIL; auditor FAIL: R1: PASS node --test\. Its orchestrator fixes/);
+    assert.match(session.sent[0].message.content, /^Teamwork project sum-cli: the Success Auditor failed project sum-cli in round 1\/3: items R2 FAIL; auditor FAIL: R2 fails: node sum\.js x exited 0\. Its orchestrator fixes/);
     assert.match(session.sent[1].message.content, /^Teamwork project sum-cli: the Success Auditor failed project sum-cli in round 2\/3: items A1 missing\. Its orchestrator fixes/, "an audit that passed by its verdict names only its missing item");
     assert.match(session.sent[2].message.content, /Teamwork project sum-cli is done: all 1 milestones are complete\. See .*progress\.md/);
     const progress = await session.progress();
@@ -1861,10 +1884,8 @@ test("a built-in role's task gets skill_search while a worker extension offers i
 });
 
 
-test("a task's or role's level picks the first available model of pi-utils.json levels; a named model wins and an unset level falls through", async () => {
-  const { writeFileSync, rmSync } = await import("node:fs");
-  const levelsFile = agentJoin(AGENT_DIR, "pi-utils.json");
-  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "nokey/x" }, { model: "faux/big", thinking: "high" }], easy: [{ model: "faux/tiny", thinking: "low" }] } }));
+test("a task's or role's level picks the first available model of the registered levels; a named model wins and an unset level falls through", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "nokey/x" }, { model: "faux/big", thinking: "high" }], easy: [{ model: "faux/tiny", thinking: "low" }] }));
   const { default: teamwork, Workflows } = await import("./index.ts");
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
@@ -1884,7 +1905,7 @@ test("a task's or role's level picks the first available model of pi-utils.json 
     const stored = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0].tasks.map((task) => `${task.provider}/${task.modelId}:${task.thinkingLevel}`);
     assert.deepEqual(stored, ["faux/big:high", "faux/named:medium", "faux/m:medium", "faux/tiny:low", "faux/big:off", "faux/role:medium"]);
     await closeDurableRuntime(ctx, "pi-teamwork");
-  } finally { rmSync(levelsFile, { force: true }); }
+  } finally { unregister(); }
 });
 
 
@@ -1904,12 +1925,10 @@ const fallbackOrchestrator = (seen: string[], failing: (model: string) => boolea
   }
   return await turn("nothing to do");
 };
-/** Runs `body` with pi-utils.json levels listing faux/faux-1 then faux/faux-2 as medium. */
-async function withFauxLevels(body: () => Promise<void>) {
-  const { writeFileSync, rmSync } = await import("node:fs");
-  const levelsFile = agentJoin(AGENT_DIR, "pi-utils.json");
-  writeFileSync(levelsFile, JSON.stringify({ levels: { medium: [{ model: "faux/faux-1" }, { model: "faux/faux-2" }] } }));
-  try { await body(); } finally { rmSync(levelsFile, { force: true }); }
+/** Runs `body` with `levels` registered as pi-utils would, by default faux/faux-1 then faux/faux-2 as medium. */
+async function withFauxLevels(body: () => Promise<void>, levels: LevelsConfig = { medium: [{ model: "faux/faux-1" }, { model: "faux/faux-2" }] }) {
+  const unregister = registerLevelsProvider(() => levels);
+  try { await body(); } finally { unregister(); }
 }
 
 test("an orchestrator whose model hits 429 model_cooldown past the harness's retries moves to the next model of its level and finishes the project there", async () => {
@@ -2033,4 +2052,88 @@ test("/teamwork status ends with the session's recent durable traces, and a tele
     await commands.teamwork.handler("status", ctx);
     assert.match(notes.at(-1)!, /^Workflow \w+ · single · done[\s\S]*\n\nRecent traces:\nunavailable: /);
   } finally { await on.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("status shows an ended project other than the newest as one line, /teamwork archive hides it from status (the pane shares its project list), projects still lists it, and a resume clears it", async () => {
+  const session = await projectSession();
+  try {
+    await session.propose();
+    const { Workflows, workflowStatus } = await import("./index.ts");
+    const runtime = await getDurableRuntime(session.ctx, "pi-teamwork");
+    const now = Date.now(), [base] = await session.projects();
+    await runtime.harness.commit(async (tx) => {
+      const state = await tx.doc(Workflows);
+      state.projects = [
+        { ...base, name: "old-fail", model: { provider: "p", modelId: "m" }, status: "failed", createdAt: now - 7_200_000, startedAt: now - 7_200_000, endedAt: now - 3_600_000, error: `M1 failed its gates in round 3, the last of 3: critic REVISE (${"x".repeat(200)})\nsecond line` },
+        { ...base, name: "old-done", status: "done", createdAt: now - 3_000_000, endedAt: now - 60_000 },
+        { ...base, name: "blocked-one", status: "blocked", createdAt: now - 2_000_000, blocker: { reason: "needs network", needs: "approve it" } },
+        { ...base, name: "newest", status: "stopped", createdAt: now - 1_000, endedAt: now - 500 },
+      ] as any;
+    }, BACKGROUND_CONTEXT);
+    const status = await workflowStatus(runtime);
+    assert.match(status, /^◆ newest · stopped · demo\n/, "the newest project is shown in full, though it ended");
+    assert.match(status, /◆ blocked-one · blocked · demo\nBlocked  needs network/, "a project that is not over is shown in full");
+    const ended = status.slice(status.indexOf("Ended projects"));
+    assert.deepEqual(ended.split("\n"), ["Ended projects (/teamwork archive <name> hides one)", "✓ old-done · done · 1m00s ago", `✗ old-fail · failed · 1h00m ago · ${`M1 failed its gates in round 3, the last of 3: critic REVISE (${"x".repeat(200)}`.slice(0, 119)}…`], "the error's first line, cut to 120 characters");
+    assert.doesNotMatch(status, /◆ old-|Milestones[\s\S]*Milestones[\s\S]*Milestones/, "ended projects get no milestones or files section");
+    await session.commands.teamwork.handler("archive blocked-one", session.ctx);
+    assert.match(session.notes.at(-1)!, /Teamwork project blocked-one is blocked; only a done, failed, stopped project is archived/);
+    await session.commands.teamwork.handler("archive old-fail", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Archived teamwork project old-fail/);
+    assert.doesNotMatch(await workflowStatus(runtime), /old-fail/);
+    await session.commands.teamwork.handler("projects", session.ctx);
+    assert.match(session.notes.at(-1)!, /^old-fail · failed · archived · demo · /m);
+    assert.match(session.notes.at(-1)!, /^old-done · done · demo · /m);
+    assert.ok(session.commands.teamwork.getArgumentCompletions("arc").some((item: { value: string }) => item.value === "archive"));
+    await session.commands.teamwork.handler("resume old-fail", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project old-fail \(was failed\)/);
+    const resumed = (await session.projects()).find((project) => project.name === "old-fail")!;
+    assert.equal(resumed.archived, undefined, "a resume clears archived");
+  } finally { await session.close(); }
+});
+
+
+test("project_milestone runs each gate and the Success Auditor on the level the orchestrator chose, the rest on the project's model, and refuses a gate its path does not run", async () => {
+  await withFauxLevels(async () => {
+    const prompts: string[] = [], refusals: string[] = [];
+    const session = await runnerSession(async (context: any) => {
+      if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
+      prompts.push(JSON.stringify(context.messages[0]));
+      const last = context.messages.at(-1);
+      if (last.role === "user" && lastText(context).includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "All", goal: "sum.js sums and rejects non-integers", requirements: ["R1", "R2"] }] });
+      if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed", gateLevels: { verifier: "hard" } });
+      if (last.role === "toolResult" && last.toolName === "project_milestone" && last.isError) { refusals.push(lastText(context)); return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed", gateLevel: "easy", gateLevels: { challenger: "hard", success: "hard" } }); }
+      return await turn("nothing to do");
+    });
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      await session.until("the project's end", async () => (await session.project()).status !== "running");
+      assert.equal((await session.project()).status, "done");
+      assert.match(refusals[0], /gateLevels names verifier, not a gate of the General \(distributed coding\) path; its gates are critic, challenger, auditor/);
+      assert.match(prompts[0], /- hard: faux\/faux-2 \(high\)\\n[\s\S]*gateLevels per gate/, "the orchestrator is told the configured levels");
+      const gates = (await session.state()).workflows.filter((item) => item.gate);
+      // easy has no model, so the critic and the auditor fall back to the project's model and thinking.
+      assert.deepEqual(gates.map((item) => item.tasks.map((task) => `${task.role} ${task.modelId}:${task.thinkingLevel}`)), [["critic faux-1:off", "challenger faux-2:high", "auditor faux-1:off"], ["auditor faux-2:high"]]);
+    } finally { await session.close(); }
+  }, { hard: [{ model: "faux/faux-2", thinking: "high" }] });
+});
+
+test("without a levels provider (pi-utils not loaded) the orchestrator is told no levels and a chosen gate level runs on the project's model", async () => {
+  const prompts: string[] = [];
+  const session = await runnerSession(async (context: any) => {
+    if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!] ?? "worker wrote sum.js");
+    prompts.push(JSON.stringify(context.messages[0]));
+    const last = context.messages.at(-1);
+    if (last.role === "user" && lastText(context).includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "All", goal: "sum.js sums and rejects non-integers", requirements: ["R1", "R2"] }] });
+    if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed", gateLevel: "hard" });
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the project's end", async () => (await session.project()).status !== "running");
+    assert.equal((await session.project()).status, "done");
+    assert.doesNotMatch(prompts[0], /Task difficulty levels|gateLevels per gate/);
+    const gates = (await session.state()).workflows.filter((item) => item.gate);
+    assert.deepEqual(gates.map((item) => item.tasks.map((task) => `${task.role} ${task.modelId}:${task.thinkingLevel}`)), [["critic faux-1:off", "challenger faux-1:off", "auditor faux-1:off"], ["auditor faux-1:off"]]);
+  } finally { await session.close(); }
 });

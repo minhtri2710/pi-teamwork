@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, relative } from "node:path";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import type { DetailLine } from "./pane.ts";
-import { ACCEPTED, isActive, lastRound, milestonePosition, projectProgress, type GateRound, type GateTag, type Milestone, type Project } from "./project-runner.ts";
+import { ACCEPTED, ARCHIVABLE, isActive, lastRound, milestonePosition, projectProgress, type GateRound, type GateTag, type Milestone, type Project } from "./project-runner.ts";
 import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
 import { MARK } from "./workflow-state.ts";
 
@@ -54,6 +54,16 @@ export function projectLines(project: Readonly<Project>, workflows: readonly Pro
   return lines.map((line) => ({ ...line, text: replaceControlCharacters(line.text) }));
 }
 const BLANK: DetailLine = { kind: "detail", text: "" };
+
+const LINE_KIND: Record<Project["status"], DetailLine["kind"]> = { draft: "pending", approved: "pending", running: "running", blocked: "approval", done: "done", failed: "failed", stopped: "aborted" };
+/** An ended project in one line: `✗ name · M2/3 · failed · 3h05m ago · <its error's first line, cut short>`. */
+export function projectLine(project: Readonly<Project>, now: number): DetailLine {
+  const kind = LINE_KIND[project.status], error = project.error?.split("\n").find((line) => line.trim())?.trim();
+  const text = [`${MARK[kind as keyof typeof MARK] ?? MARK.pending} ${project.name}`, projectProgress(project), `${formatElapsed(now - (project.endedAt ?? project.createdAt))} ago`, ...(error ? [error.length > 120 ? `${error.slice(0, 119)}…` : error] : [])].join(" · ");
+  return { kind, text: replaceControlCharacters(text) };
+}
+/** Whether status shows a project in full: one that is not over (draft, approved, running, blocked), or the newest one. */
+export const shownInFull = (project: Readonly<Project>, newest: boolean) => newest || !ARCHIVABLE.includes(project.status);
 
 /** A running project's checklist header: `◆ name M2/3 · milestone title · gates round 1`, or `· planning` before its plan. */
 export function projectHead(project: Readonly<Project>, workflows: readonly ProjectWorkflow[]) {

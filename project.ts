@@ -45,7 +45,7 @@ export type TeamRole = keyof typeof ROLE_SUMMARY;
 export type GateRole = "critic" | "challenger" | "verifier" | "auditor";
 /**
  * Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its
- * orchestrator delegates to, its gate chain in order with what each gate checks (the auditor's text is followed by the
+ * orchestrator delegates to, its gates (run in parallel; listed in the order their verdicts are reported) with what each gate checks (the auditor's text is followed by the
  * integrity mode's rule and its verdict line), the file it delivers beside request.md, who writes the milestones (the
  * orchestrator with project_plan, or the runtime: one milestone M1 covering every requirement), and what one delegated
  * workflow may hold: parallel mode, at most `writers` tasks that can write (unbounded when absent), and the roles whose
@@ -59,14 +59,14 @@ export type PathSpec = {
   tournament?: { contestant: TeamRole; judge: TeamRole; rounds: number };
 };
 const CODE_CHECKS: Partial<Record<GateRole, string>> = {
-  critic: "Review the change for correctness and completeness against the milestone goal and its requirements. Report each finding with file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
-  challenger: "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. Report each failing case with the command that reproduces it, then end with `VERDICT: PASS`, or `VERDICT: FAIL` when any reproducible case fails.",
-  auditor: "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened.",
+  critic: "Review the change for correctness and completeness against the milestone goal and its requirements. REVISE only for a requirement the change misses or a likely, harmful bug the change introduces; a defect that HEAD already has, or a rare or theoretical edge case, goes under Risk Notes and does not revise. Report each finding with file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+  challenger: "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. FAIL only for a reproducible regression or bug the milestone's change introduced, or a requirement of the milestone it violates. A defect that HEAD already has (pre-existing), or an edge case unlikely in this project's use (extreme sizes, malformed encodings, platform quirks no requirement names), goes under Risk Notes and does not fail. From round 2 on, first re-run the cases that failed in the previous round, then target the diff since that round; do not hunt new remote edge cases in code the diff did not touch. Report each failing case with the command that reproduces it, then the Risk Notes, then end with `VERDICT: PASS`, or `VERDICT: FAIL` when a case of the kind above fails.",
+  auditor: "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Judge only the evidence and the integrity mode: FAIL when a claimed command does not reproduce its claimed result, a test did not really run or was mocked, skipped or weakened, or the work breaks the integrity mode. A behaviour bug or a missing edge case is the critic's and the challenger's to judge: list it under Risk Notes, never FAIL for it.",
 };
 const MATH_CHECKS: Partial<Record<GateRole, string>> = {
   verifier: "Check every step of proof.md in order: each follows from the statement's assumptions and the steps before it, and every computation is right. Search for counterexamples to the statement and to each lemma with scripts in your scratch directory only, and run them; never edit proof.md. Report the first step that does not hold, and each counterexample with the command that finds it, then end with `VERDICT: PASS` when every step holds and no counterexample is found, else `VERDICT: FAIL`.",
   critic: "Judge proof.md as a proof of the request's statement: it proves exactly that statement (not a weaker or special case), states every assumption, has no gap a reader must fill, and reads clearly. Report each gap with its step, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
-  auditor: "Re-run every computation and script that proof.md and the evidence cite, and compare their real output with the claims; a claimed check that was not run, or whose output differs, fails.",
+  auditor: "Re-run every computation and script that proof.md and the evidence cite, and compare their real output with the claims; a claimed check that was not run, or whose output differs, fails. Judge only that evidence and the integrity mode: a wrong step or a gap in the proof is the verifier's and the critic's to judge, so list it under Risk Notes, never FAIL for it.",
 };
 const CODE_TEAM: readonly TeamRole[] = ["explorer", "worker", "critic", "challenger", "auditor"];
 export const PATHS: Record<ExecutionPath, PathSpec> = {
@@ -146,6 +146,14 @@ export type Verdict = { verdict: string; pass: boolean };
 export function parseVerdict(text: string | undefined, [pass, fail]: readonly [string, string]): Verdict {
   const word = [...(text ?? "").matchAll(/^[\s>*_`#-]*VERDICT\s*:\s*[*_`]*\s*([A-Za-z]+)/gim)].at(-1)?.[1].toUpperCase();
   return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
+}
+
+/** The line every gate ends with just before its VERDICT line, which names its blocking findings in one line, so a failed round's reason is not a heading of its output. */
+export const SUMMARY_RULE = "Just before your VERDICT line, write one line `SUMMARY: <your blocking findings in one line, or none>`.";
+/** A gate's SUMMARY: the last `SUMMARY:` line's text, control characters made spaces and cut to 300 characters; undefined when there is none or it is empty. */
+export function parseSummary(text: string | undefined): string | undefined {
+  const line = [...(text ?? "").matchAll(/^[\s>*_`#-]*SUMMARY\s*:[*_`]*[ \t]*(.*)$/gim)].at(-1)?.[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/[*_`\s.:;,]+$/, "").trim();
+  return !line ? undefined : line.length > 300 ? `${line.slice(0, 299)}…` : line;
 }
 
 /**

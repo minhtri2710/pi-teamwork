@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
-import { fallbackModel, isTransientModelError, progressMarkdown, tournamentKind, type Project } from "./project-runner.ts";
+import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
+import { fallbackModel, gateTasks, isTransientModelError, orchestratorInstructions, progressMarkdown, snapshotTree, tournamentKind, type Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
@@ -193,4 +193,63 @@ test("fallbackModel takes the next usable model of the levels listing the curren
   assert.equal(next("p/z", ["p/x"]), "p/v");
   assert.equal(next("p/x", ["p/z"]), undefined);
   assert.equal(next("p/unlisted"), undefined);
+});
+
+test("snapshotTree records the working tree, untracked files in and ignored ones out, without touching the user's index, and says why it cannot", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, rm, writeFile, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const repo = await mkdtemp(join(tmpdir(), "teamwork-snap-")), plain = await mkdtemp(join(tmpdir(), "teamwork-plain-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  try {
+    git("init", "-q"); git("config", "user.email", "t@t"); git("config", "user.name", "t");
+    await writeFile(join(repo, "a.js"), "1\n"); git("add", "a.js"); git("commit", "-q", "--no-verify", "-m", "test: a");
+    await writeFile(join(repo, ".gitignore"), ".teamwork/\n"); await mkdir(join(repo, ".teamwork")); await writeFile(join(repo, ".teamwork", "x"), "x");
+    await writeFile(join(repo, "a.js"), "2\n"); await writeFile(join(repo, "b.js"), "new\n");
+    const before = git("status", "--porcelain"), first = await snapshotTree(repo, "refs/teamwork/p/M1-r1");
+    assert.ok("tree" in first);
+    assert.equal(git("status", "--porcelain"), before, "the user's index and worktree are as they were");
+    assert.equal(git("rev-parse", "refs/teamwork/p/M1-r1").trim(), first.tree);
+    assert.deepEqual(git("ls-tree", "--name-only", first.tree).trim().split("\n"), [".gitignore", "a.js", "b.js"]);
+    await writeFile(join(repo, "b.js"), "changed\n");
+    const second = await snapshotTree(repo, "refs/teamwork/p/M1-r2");
+    assert.ok("tree" in second);
+    assert.equal(git("diff", "--name-only", first.tree, second.tree).trim(), "b.js");
+    const none = await snapshotTree(plain, "refs/teamwork/p/M1-r1");
+    assert.ok("error" in none && /not a git repository/i.test(none.error), JSON.stringify(none));
+  } finally { await Promise.all([rm(repo, { recursive: true, force: true }), rm(plain, { recursive: true, force: true })]); }
+});
+
+
+test("parseSummary: the last SUMMARY line wins, cleaned of markup and control characters and cut short; none or an empty one is undefined", () => {
+  assert.equal(parseSummary("## Review Summary\nSUMMARY: draft\n**SUMMARY:** sum.js:3 ignores negatives.**\nVERDICT: REVISE"), "sum.js:3 ignores negatives");
+  assert.equal(parseSummary("- summary: none\nVERDICT: PASS"), "none");
+  assert.equal(parseSummary("SUMMARY: a\u001b[31mb\tc"), "a [31mb c");
+  assert.equal(parseSummary(`SUMMARY: ${"x".repeat(400)}`)!.length, 300);
+  assert.equal(parseSummary("the summary: is fine\nVERDICT: PASS"), undefined, "only a line that starts with SUMMARY counts");
+  assert.equal(parseSummary("SUMMARY:   \nVERDICT: FAIL"), undefined);
+  assert.equal(parseSummary(undefined), undefined);
+});
+
+test("progressMarkdown names each failing gate's reason in its gate round, table-safe", () => {
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1",
+    milestones: [{ id: "M1", title: "All", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 1, workflow: "g1", pass: false, at: 0, verdicts: [{ role: "critic", verdict: "APPROVE" }, { role: "challenger", verdict: "FAIL", reason: "sum.js 1 -1 prints 2" }, { role: "auditor", verdict: "missing", reason: "no SUMMARY line; read workflow g1" }] }] }] };
+  assert.match(progressMarkdown(project), /^- Round 1\/3 gates \(workflow g1, \S+Z\): FAIL: critic APPROVE, challenger FAIL \(sum\.js 1 -1 prints 2\), auditor missing \(no SUMMARY line; read workflow g1\)$/m);
+});
+
+test("gateTasks runs each gate at the level chosen for it, over the one for all, and leaves an unchosen gate unset", () => {
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
+  const milestone = { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running" as const }, levels = (choice = {}) => gateTasks(project, milestone, 1, { tree: "t" }, choice).map((task) => [task.role, task.level]);
+  assert.deepEqual(levels(), [["critic", undefined], ["challenger", undefined], ["auditor", undefined]]);
+  assert.deepEqual(levels({ gateLevel: "medium", gateLevels: { challenger: "hard" } }), [["critic", "medium"], ["challenger", "hard"], ["auditor", "medium"]]);
+  assert.deepEqual(levels({ gateLevels: { auditor: "easy" } }), [["critic", undefined], ["challenger", undefined], ["auditor", "easy"]]);
+});
+
+test("orchestratorInstructions lists the configured levels and how to choose them, and says nothing of levels when none is set", () => {
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0 };
+  const text = orchestratorInstructions(project, { easy: [{ model: "p/small" }], hard: [{ model: "p/big", thinking: "high" }] });
+  assert.match(text, /- easy: p\/small\n- hard: p\/big \(high\)/);
+  assert.match(text, /level on a project_delegate task[\s\S]*gateLevel[\s\S]*gateLevels per gate \(critic, challenger, auditor, and success for the Success Auditor\)/);
+  for (const levels of [{}, { medium: [] }]) assert.doesNotMatch(orchestratorInstructions(project, levels), /level/i);
 });
