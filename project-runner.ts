@@ -1,8 +1,7 @@
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -16,8 +15,7 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { formatLevelsPrompt, readLevels, TASK_LEVELS, type LevelsConfig, type ResolvedLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
-import { parseModel } from "@minhtri2710/pi-durable-shared/model";
+import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
@@ -129,31 +127,6 @@ export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: s
   return { round: gate.round, workflow: workflow.id, ...(gate.success ? { success: true } : {}), ...(gate.tree ? { tree: gate.tree } : {}), verdicts: verdicts.map(({ role, verdict, pass, reason }) => ({ role, verdict, ...(!pass && reason ? { reason } : {}) })), ...(items ? { items } : {}), pass, at: Date.now() };
 }
 
-const SWITCHABLE = /cool(?:ing)?.?down|quota|usage.?limit|(?<![a-z0-9])529(?![a-z0-9])/i;
-const PERMANENT = /(?<![a-z0-9])(?:400|401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|invalid.?api.?key|authentication/i;
-/**
- * Whether an orchestrator run that settled with `reason` and `detail` failed on its model for a while rather than for
- * good, so another model may go on: a model error pi-ai would retry (429, 5xx, overloaded, rate limits, transport), or a
- * cooldown, quota or usage limit, which waiting on the same model does not end soon. An abort, an auth or a bad request is not.
- */
-export function isTransientModelError(reason: string, detail?: JsonValue) {
-  if (reason !== "model_error") return false;
-  const text = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
-  return !PERMANENT.test(text) && (SWITCHABLE.test(text) || isRetryableAssistantError({ stopReason: "error", errorMessage: text } as AssistantMessage));
-}
-/**
- * The next model to run on after `current` failed: the first usable one (known, with auth) of the levels that list
- * `current`, in their configured order, that is neither `current` nor `attempted`; undefined when `current` is in no level or none is left.
- */
-export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[]): ResolvedLevel | undefined {
-  const spec = `${current.provider}/${current.modelId}`;
-  for (const entry of TASK_LEVELS.flatMap((level) => levels[level]?.some((item) => item.model === spec) ? levels[level]! : [])) {
-    if (entry.model === spec || attempted.includes(entry.model)) continue;
-    const parsed = parseModel(entry.model), model = parsed && registry.find(parsed.provider, parsed.modelId);
-    if (parsed && model && registry.hasConfiguredAuth(model)) return { ...parsed, spec: entry.model, ...(entry.thinking ? { thinking: entry.thinking } : {}) };
-  }
-  return undefined;
-}
 const clip = (text: string, max = 500) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /** The current milestone's place in the plan, `M2/4`, or undefined before the plan. */
@@ -369,11 +342,24 @@ Summary: ${milestone.summary ?? "(none)"}
 Evidence: ${milestone.evidence ?? "(none)"}
 
 Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.${deliverable(project)}${sinceLastRound(project, milestone, round, snapshot)}`;
-/** A milestone's gates, run in parallel and in its path's order so verdicts align by index: each told what its path has it check, at the level the orchestrator chose for it; the auditor is also held to the mode's rule text. */
+/**
+ * The gates a round runs: all of the path's in round 1, afterwards only those that did not pass in the round before, so a
+ * round costs only what is still in doubt. Every gate when that round was the Success Auditor's or left no verdict of a gate
+ * of the path. The trade-off: a gate that passed is not asked again, but the re-run gates see the `git diff` since the last
+ * round (sinceLastRound), and the Success Auditor after the last milestone re-checks every requirement of the request.
+ */
+function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number): readonly GateRole[] {
+  const all: readonly GateRole[] = PATHS[project.brief.path].gates, previous = (milestone.gates ?? []).findLast((item) => item.round === round - 1);
+  if (round <= 1 || !previous || previous.success) return all;
+  const failed = previous.verdicts.filter((item) => item.verdict !== ACCEPTED[item.role]?.[0]).map((item) => item.role);
+  const rerun = all.filter((gate) => failed.includes(gate));
+  return rerun.length ? rerun : all;
+}
+/** A milestone's gates (see gatesToRun), run in parallel and in its path's order so verdicts align by index: each told what its path has it check, at the level the orchestrator chose for it; the auditor is also held to the mode's rule text. */
 export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot: { tree: string } | { error: string }, choice: Readonly<GateLevels> = {}) {
-  const context = gateContext(project, milestone, round, snapshot), spec = PATHS[project.brief.path];
+  const context = gateContext(project, milestone, round, snapshot), spec = PATHS[project.brief.path], run = gatesToRun(project, milestone, round);
   const audit = ` Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.`;
-  return spec.gates.map((gate) => { const level = gateLevel(choice, gate); return { role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}\n${SUMMARY_RULE}`, ...(level ? { level } : {}) }; });
+  return run.map((gate) => { const level = gateLevel(choice, gate); return { role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}\n${SUMMARY_RULE}`, ...(level ? { level } : {}) }; });
 }
 /** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
 export function successTask(project: Readonly<Project>) {

@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { readLevels, resolveLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, isTransientModelError, readLevels, resolveLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
@@ -33,7 +33,7 @@ import { currentWorkflow, projectHead, projectLine, projectLines, shownInFull, w
 import { createGatesExtension, GATE_PREFIX, gateInit } from "./gates.ts";
 import { createOwnershipExtension, normalizeOwned, ownershipConflicts, ownershipInit, ownershipNote } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, snapshotTree, createProjectRunner, fallbackModel, isTransientModelError, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, snapshotTree, createProjectRunner, MAX_TASKS, milestoneEvents, type GateTag, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, WorkTaskSchema, type Project, type ProjectRunner, type ProjectSettings } from "./project-runner.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools with their guidelines. */
 const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "teamwork", description: "Durable subagent workflows: single, parallel or chain tasks run by roles, follow-ups to finished workers, transcripts, status, and /teamwork projects.", instructions: "Before a first call, read each tool's whole documentation with api(\"<tool>\"): teamwork_workflow lists the built-in roles and how to write tasks; teamwork_send continues a finished worker; teamwork_status reports progress instead of polling; teamwork_project is only for after the /teamwork interview; teamwork_project_resume only after the user decided how a blocked project goes on." } };
