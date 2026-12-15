@@ -10,7 +10,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
-import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
@@ -387,7 +387,7 @@ const NUDGE = "Your milestone is not complete and no workflow of this project ru
  */
 export function createProjectRunner(deps: RunnerDeps) {
   const { Workflows } = deps;
-  const ref: { value?: DurableRuntime & { modelRegistry?: Pick<ModelRegistry, "find" | "hasConfiguredAuth"> } } = {};
+  const ref: { value?: DurableRuntime & { modelRegistry?: ModelRegistry } } = {};
   const live = () => { if (!ref.value) throw new Error("Durable teamwork runtime is not initialized"); return ref.value; };
   const snapshot = async (runtime: DurableRuntime) => await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
   /** The running project `caller` is the current orchestrator of, or an error saying why the call is refused. */
@@ -505,6 +505,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       current.status = "blocked"; current.notified = false; current.attemptedModels = attempted;
       current.blocker = { reason: `${clip(why, 3000)}. A temporary model error (rate limit, cooldown, quota or overload); models tried: ${attempted.join(", ")}, and no other model of the levels in pi-utils.json is left to try.`, needs: `A model to go on with: wait until ${failed}'s limit resets, or select another Pi model with credentials, then resume the project; it continues from ${project.current ?? "its plan"} on the model selected then.` };
     }, conversationId);
+    syncRuntimeModels(runtime, registry);
     const model = { provider: next.provider, modelId: next.modelId }, thinking = next.thinking ?? project.thinking;
     const resumed = `The previous orchestrator's model ${failed} failed with a temporary error, so the project now runs on ${next.spec}: ${clip(why)}. Go on with the work where it stopped, from plan.md and progress.md and what the repository shows; done milestones stay done. A workflow the previous orchestrator started reports to you.`;
     let switched = false;

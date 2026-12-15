@@ -23,7 +23,7 @@ import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from 
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { assistantText, builtInTools, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
@@ -90,7 +90,7 @@ const instance = { retired: false };
 const isCurrent = () => !instance.retired && (globalThis as Record<symbol, unknown>)[INSTANCE] === instance;
 // Teamwork's drive scheduling rides on the runtime object but is teamwork's own concern, so the shared DurableRuntime
 // type does not carry it; the members stay optional, so a plain DurableRuntime remains assignable.
-type DrivableRuntime = DurableRuntime & { messaging?: Messaging; projects?: ProjectRunner; modelRegistry?: WorkflowEnv["modelRegistry"]; drive?: Promise<void>; requestDrive?: () => Promise<void>; deliverAsync?: () => void; flushUsage?: () => Promise<void> };
+type DrivableRuntime = DurableRuntime & { messaging?: Messaging; projects?: ProjectRunner; modelRegistry?: ExtensionContext["modelRegistry"]; drive?: Promise<void>; requestDrive?: () => Promise<void>; deliverAsync?: () => void; flushUsage?: () => Promise<void> };
 // Called when a workflow's last task settles or a cancel finishes, to deliver async results. It rides on the runtime like
 // requestDrive, set by whichever instance opened it last, so a settle that began before a /reload reaches the live instance.
 // A project workflow's report goes to its orchestrator instead.
@@ -124,6 +124,7 @@ function switchTaskModel(runtime: DurableRuntime, task: Task) {
   const registry = (runtime as DrivableRuntime).modelRegistry, attempted = [...new Set([...(task.attemptedModels ?? []), `${task.provider}/${task.modelId}`])];
   const next = registry && fallbackModel(readLevels(), registry, { provider: task.provider, modelId: task.modelId }, attempted);
   if (!next) return false;
+  syncRuntimeModels(runtime, registry);
   Object.assign(task, { provider: next.provider, modelId: next.modelId, attemptedModels: attempted, status: "pending", ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
   for (const key of ["jobId", "startedAt", "endedAt", "output", "error", "gateNote"] as const) delete task[key];
   return true;
