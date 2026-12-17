@@ -132,12 +132,15 @@ test("status names a parked approval and the files a stopped worker changed, not
     // One worker parks two parallel calls; both are listed, oldest first.
     const parked = groupParked([{ taskId: 14, conversationId: 99, command: "git push", reason: "pushing to a remote" }, { taskId: 12, conversationId: 99, command: "rm -rf build", reason: "recursive or forced rm" }]);
     const lines = await describeWorkflow(runtime, workflow, state, parked);
-    assert.deepEqual(lines.filter((line) => line.kind === "approval").map((line) => line.text.trim().split(" waits")[0]), ["! worker #1  awaiting approval", "teamwork:12", "teamwork:14"]);
+    assert.deepEqual(lines.filter((line) => line.kind === "approval").map((line) => line.text.trim().split(" waits")[0]), ["! worker #1  awaiting approval  p/m (off)", "teamwork:12", "teamwork:14"]);
     assert.equal(lines.find((line) => line.text.includes("awaiting approval"))!.dim, "job j1");
     const text = plainDetail(lines);
-    assert.match(text, /worker #1  awaiting approval  job j1/);
+    assert.match(text, /worker #1  awaiting approval  p\/m \(off\)  job j1/);
     assert.match(text, /teamwork:12 waits: rm -rf build[^\n]*\n[^\n]*teamwork:14 waits: git push/);
     assert.match(text, /1 running, 0 queued/);
+    assert.doesNotMatch(text, /Review/, "no review gate, no review line");
+    const reviewed = plainDetail(await describeWorkflow(runtime, { ...workflow, review: true, reviewModel: "p/r", reviewThinking: "high" }, state, parked));
+    assert.match(reviewed, /Queue {4}1 running, 0 queued[^\n]*\nReview {3}p\/r \(high\)\n/);
     assert.ok(text.includes(`${repo}: 1 file changed since the workflow started, uncommitted: a.txt`), text);
     assert.doesNotMatch(text, /before\.txt/, "a file dirty before the launch is not the worker's");
     assert.equal(lines.find((line) => line.text.includes("changed since the workflow started"))!.kind, "detail");
@@ -180,11 +183,11 @@ test("a running task's detail says when its worker last wrote and what its last 
     }, BACKGROUND_CONTEXT);
     const state = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
     const lines = await describeWorkflow(runtime, state.workflows[0], state, new Map());
-    assert.deepEqual(lines.slice(1, 4).map((line) => [line.kind, line.text, line.dim]), [["detail", "Queue    1 running, 0 queued (at most 4 at once)", undefined], ["detail", "", undefined], ["running", "● explorer  running  1m05s", "job j"]]);
+    assert.deepEqual(lines.slice(1, 4).map((line) => [line.kind, line.text, line.dim]), [["detail", "Queue    1 running, 0 queued (at most 4 at once)", undefined], ["detail", "", undefined], ["running", "● explorer  running  1m05s  p/m (off)", "job j"]]);
     assert.deepEqual(lines.filter((line) => line.text.includes("call ")).map((line) => [line.kind, line.text]), [["detail", "   call   bash git status --short"]]);
     assert.ok(lines.some((line) => line.kind === "detail" && /^ {3}active \d+s ago$/.test(line.text)), "when the worker last wrote");
     // The model reads the same lines as plain text.
-    assert.match(plainDetail(lines), /explorer  running  1m05s  job j\n {3}active \d+s ago\n {3}call   bash git status --short/);
+    assert.match(plainDetail(lines), /explorer  running  1m05s  p\/m \(off\)  job j\n {3}active \d+s ago\n {3}call   bash git status --short/);
     assert.doesNotMatch(plainDetail(lines), /"command"/);
     assert.match(await workflowStatus(runtime, "w"), /call   bash git status --short/);
   } finally {
@@ -1330,7 +1333,7 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
     assert.match(results[0], /Workflow \w+ of this project still runs; wait for its report/);
     assert.equal((await session.project()).milestones![0].status, "running");
     await session.commands.teamwork.handler("status", session.ctx);
-    assert.match(session.notes.at(-1)!, /^◆ sum-cli · M1\/2 · running · demo · \d+s\n\nMilestones\n  ● M1 Sum\n {4}● workflow \w+ · delegate\n  ○ M2 Errors\n/);
+    assert.match(session.notes.at(-1)!, /^◆ sum-cli · M1\/2 · running · demo · \d+s\nModel    faux\/faux-1 \(off\)\n\nMilestones\n  ● M1 Sum\n {4}● workflow \w+ · delegate\n  ○ M2 Errors\n/);
     // The real pane source: the project row comes first, its detail is the milestone view and the current workflow; n keeps it running.
     const shown = await inPane(session, async (pane) => { const screen = pane.render(120).join("\n"); pane.handleInput("x"); const asked = pane.render(120).join("\n"); pane.handleInput("n"); return [screen, asked]; });
     assert.match(shown[0], /Teamwork · 1 running ─/, "the project's running workflow is not counted again");

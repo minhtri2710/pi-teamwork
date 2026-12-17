@@ -36,6 +36,7 @@ function gateSummary(milestone: Readonly<Milestone>, running: Readonly<ProjectWo
 export function projectLines(project: Readonly<Project>, workflows: readonly ProjectWorkflow[], now: number, current: readonly DetailLine[] = []): DetailLine[] {
   const running = currentWorkflow(project, workflows), milestones = project.milestones ?? [];
   const lines: DetailLine[] = [{ kind: "header", text: [`◆ ${project.name}`, projectProgress(project), project.mode, ...(project.startedAt === undefined ? [] : [formatElapsed((project.endedAt ?? now) - project.startedAt)])].join(" · ") }];
+  if (project.model) lines.push({ kind: "detail", text: `Model    ${project.model.provider}/${project.model.modelId}${project.thinking ? ` (${project.thinking})` : ""}` });
   if (project.status === "failed") lines.push({ kind: "error", text: `Error    ${project.error ?? "No reason given."}` });
   if (project.status === "blocked") lines.push({ kind: "warning", text: `Blocked  ${project.blocker?.reason ?? "No reason given."}` }, { kind: "warning", text: `Needs    ${project.blocker?.needs ?? "Not stated."}` }, { kind: "detail", text: `Resume   /teamwork resume ${project.name} [note]` });
   lines.push(BLANK, { kind: "section", text: "Milestones" });

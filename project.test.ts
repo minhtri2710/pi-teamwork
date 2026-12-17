@@ -136,6 +136,10 @@ test("projectLines shows a running project by milestone: its latest gate round, 
   // Given the pane's own section for the running workflow, it comes after the milestones, which no longer name it, and before the files.
   assert.deepEqual(projectLines(project, workflows, now, [{ kind: "section", text: "Current workflow" }]).slice(5, 11).map((line) => line.text), ["  ○ M3 Docs", "", "Current workflow", "", "Files", "  .teamwork/sum-cli/{request,plan,progress}.md"]);
   assert.equal(projectHead(project, workflows), "◆ sum-cli M2/3 · Errors · gates round 2");
+  // The orchestrator's model, once approval stored one, follows the header.
+  assert.deepEqual(projectLines({ ...project, model: { provider: "p", modelId: "m" }, thinking: "high" }, workflows, now).slice(0, 3).map((line) => [line.kind, line.text]), [
+    ["header", "◆ sum-cli · M2/3 · running · demo · 4m12s"], ["detail", "Model    p/m (high)"], ["detail", ""],
+  ]);
   // Between rounds the latest round names the gates that failed; a delegate workflow is named as one.
   const between = projectLines(project, [{ id: "w2", project: "sum-cli", status: "running", tasks: [] }], now).map((line) => line.text);
   assert.deepEqual(between.slice(4, 6), ["  ● M2 Errors · round 1/3 · critic REVISE, auditor FAIL", "    ● workflow w2 · delegate"]);

@@ -520,6 +520,7 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
   const lines: DetailLine[] = [
     { kind: "header", text: [`Workflow ${workflow.id}`, workflow.mode, workflow.status, ...(workflow.project ? [`${workflow.project} ${workflowKind(workflow)}`] : []), ...(workflow.messages?.length ? [`${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}`] : [])].join(" · ") },
     { kind: "detail", text: `Queue    ${queueLine(state)}` },
+    ...(workflow.review && workflow.reviewModel ? [{ kind: "detail" as const, text: `Review   ${workflow.reviewModel}${workflow.reviewThinking ? ` (${workflow.reviewThinking})` : ""}` }] : []),
   ];
   if (workflow.error) lines.push({ kind: "error", text: `Error    ${workflow.error}` });
   lines.push({ kind: "detail", text: "" });
@@ -528,7 +529,7 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     const job = state.jobs.find((item) => item.id === task.jobId);
     const approvals = job && task.status === "running" ? parked.get(job.conversationId) ?? [] : [];
     const time = task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);
-    lines.push({ kind: approvals.length ? "approval" : task.status, text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval" : task.status}${time ? `  ${time}` : ""}`, ...(job ? { dim: `job ${job.id}` } : {}) });
+    lines.push({ kind: approvals.length ? "approval" : task.status, text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval" : task.status}${time ? `  ${time}` : ""}  ${task.provider}/${task.modelId}${task.thinkingLevel ? ` (${task.thinkingLevel})` : ""}`, ...(job ? { dim: `job ${job.id}` } : {}) });
     if (task.status === "pending") lines.push({ kind: "detail", text: `   ${brief(task.task)}` });
     if (task.error) lines.push({ kind: "failed", text: `   ${task.error}` });
     if (task.attemptedModels?.length) lines.push({ kind: "detail", text: `   on ${task.provider}/${task.modelId} after a temporary error on ${task.attemptedModels.join(", ")}` });
