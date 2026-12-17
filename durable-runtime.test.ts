@@ -1884,7 +1884,7 @@ test("a built-in role's task gets skill_search while a worker extension offers i
 });
 
 
-test("a task's or role's level picks the first available model of the registered levels; a named model wins and an unset level falls through", async () => {
+test("a task's or role's level picks the least busy available model of the registered levels (the first, when none is busy); a named model wins and an unset level falls through", async () => {
   const unregister = registerLevelsProvider(() => ({ hard: [{ model: "nokey/x" }, { model: "faux/big", thinking: "high" }], easy: [{ model: "faux/tiny", thinking: "low" }] }));
   const { default: teamwork, Workflows } = await import("./index.ts");
   const tools: Record<string, any> = {};

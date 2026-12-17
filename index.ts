@@ -779,7 +779,7 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
     if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
     // The task's tools replace the role's; the expanded names are what the worker gets. A custom role keeps its list as given.
     const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools))).map((tool) => tool.name);
-    // Task over role over session, each a named model over its level's first available one, checked here so a model that is
+    // Task over role over session, each a named model over its level's least busy available one, checked here so a model that is
     // missing or has no credentials starts nothing; a level with no available model falls through to the next choice.
     const taskLevel = task.model ? undefined : resolveLevel(env.modelRegistry, task.level, levels);
     const roleLevel = task.model || taskLevel || role.model ? undefined : resolveLevel(env.modelRegistry, role.level, levels);
