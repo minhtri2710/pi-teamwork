@@ -15,7 +15,7 @@ import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
@@ -494,17 +494,22 @@ export function createProjectRunner(deps: RunnerDeps) {
    * orchestrator takes the milestone on the next model of the levels that list it (`fallbackModel`), skipping those
    * already tried since the milestone began; its done milestones, gate rounds and artifacts stay, and a workflow still
    * running or not yet reported goes to the new one. With none left, or a model in no level, the project is blocked for
-   * the user to pick a model and resume, not failed.
+   * the user to pick a model and resume, not failed. The session that runs the project hears of either.
    */
   async function switchModel(runtime: DurableRuntime, name: string, conversationId: number, why: string) {
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name) as Project | undefined;
     if (project?.status !== "running" || project.orchestrator?.conversationId !== conversationId || !project.model) return;
     const failed = `${project.model.provider}/${project.model.modelId}`, attempted = [...new Set([...(project.attemptedModels ?? []), failed])];
-    const registry = (runtime as typeof ref.value)?.modelRegistry, next = registry && fallbackModel(readLevels(), registry, project.model, attempted);
-    if (!next) return await halt(runtime, name, (current) => {
-      current.status = "blocked"; current.notified = false; current.attemptedModels = attempted;
-      current.blocker = { reason: `${clip(why, 3000)}. A temporary model error (rate limit, cooldown, quota or overload); models tried: ${attempted.join(", ")}, and no other model of the levels in pi-utils.json is left to try.`, needs: `A model to go on with: wait until ${failed}'s limit resets, or select another Pi model with credentials, then resume the project; it continues from ${project.current ?? "its plan"} on the model selected then.` };
-    }, conversationId);
+    const registry = (runtime as typeof ref.value)?.modelRegistry, levels = readLevels(), next = registry && fallbackModel(levels, registry, project.model, attempted);
+    const fallback = { sessionId: runtime.sessionId, worker: `teamwork project ${name} (orchestrator)`, from: failed, reason: why };
+    if (!next) {
+      const blocked = await halt(runtime, name, (current) => {
+        current.status = "blocked"; current.notified = false; current.attemptedModels = attempted;
+        current.blocker = { reason: `${clip(why, 3000)}. A temporary model error (rate limit, cooldown, quota or overload); models tried: ${attempted.join(", ")}, and no other model of the levels in pi-utils.json is left to try.`, needs: `A model to go on with: wait until ${failed}'s limit resets, or select another Pi model with credentials, then resume the project; it continues from ${project.current ?? "its plan"} on the model selected then.` };
+      }, conversationId);
+      if (blocked && TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === failed))) reportModelFallback({ ...fallback, tried: attempted });
+      return;
+    }
     syncRuntimeModels(runtime, registry);
     const model = { provider: next.provider, modelId: next.modelId }, thinking = next.thinking ?? project.thinking;
     const resumed = `The previous orchestrator's model ${failed} failed with a temporary error, so the project now runs on ${next.spec}: ${clip(why)}. Go on with the work where it stopped, from plan.md and progress.md and what the repository shows; done milestones stay done. A workflow the previous orchestrator started reports to you.`;
@@ -519,11 +524,12 @@ export function createProjectRunner(deps: RunnerDeps) {
       // Switched, then its artifacts or first input failed: the new orchestrator would wait on input that never comes.
       return await fail(runtime, name, `${why}; switching to ${next.spec} failed: ${error instanceof Error ? error.message : String(error)}`, switched ? undefined : conversationId);
     }
+    reportModelFallback({ ...fallback, to: next.spec });
     deps.notify(runtime);
   }
   /** Fails a running project (only while `orchestrator` is current, when given) and cancels its workflow. */
   const fail = (runtime: DurableRuntime, name: string, reason: string, orchestrator?: number) => halt(runtime, name, (project) => { project.status = "failed"; project.error = reason; }, orchestrator);
-  /** Ends a running project's run with `change` (only while `orchestrator` is current, when given), cancels its workflow and tells the session. */
+  /** Ends a running project's run with `change` (only while `orchestrator` is current, when given), cancels its workflow and tells the session; true when it did. */
   async function halt(runtime: DurableRuntime, name: string, change: (project: Project) => void, orchestrator?: number) {
     const ids = await runtime.harness.commit(async (tx) => {
       const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name) as Project | undefined;
@@ -531,10 +537,11 @@ export function createProjectRunner(deps: RunnerDeps) {
       change(project); project.endedAt = Date.now();
       return state.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id);
     }, BACKGROUND_CONTEXT);
-    if (!ids) return;
+    if (!ids) return false;
     if (ids.length) await deps.cancel(runtime, new Set(ids));
     await writeArtifacts(runtime, name);
     deps.notify(runtime);
+    return true;
   }
   /**
    * Acts on a finished gate workflow, once, in the commit that marks it delivered and records its round on the milestone:

@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { fallbackModel, isTransientModelError, readLevels, resolveLevel, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, resolveLevel, TASK_LEVELS, type ModelFallback, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
@@ -118,12 +118,17 @@ async function runEntries(conversation: { entries: Conversation["entries"] }, fi
 /**
  * After a task's worker failed on its model with a transient error: the task goes back to pending on the next model of the
  * levels that list it (`fallbackModel`), skipping those tried, so the next drive starts a fresh worker there in the same
- * directory, owns and scratch. False, and the task untouched, when none is left or its model is in no level.
+ * directory, owns and scratch. False, and the task untouched, when none is left or its model is in no level. `fellBack`
+ * gets the switch, or no model being left, for the session that started the workflow, to report once the commit holds.
  */
-function switchTaskModel(runtime: DurableRuntime, task: Task) {
-  const registry = (runtime as DrivableRuntime).modelRegistry, attempted = [...new Set([...(task.attemptedModels ?? []), `${task.provider}/${task.modelId}`])];
-  const next = registry && fallbackModel(readLevels(), registry, { provider: task.provider, modelId: task.modelId }, attempted);
-  if (!next) return false;
+function switchTaskModel(runtime: DurableRuntime, task: Task, worker: string, reason: string, fellBack: (event: ModelFallback) => void) {
+  const registry = (runtime as DrivableRuntime).modelRegistry, from = `${task.provider}/${task.modelId}`, attempted = [...new Set([...(task.attemptedModels ?? []), from])], levels = readLevels();
+  const next = registry && fallbackModel(levels, registry, { provider: task.provider, modelId: task.modelId }, attempted);
+  if (!next) {
+    if (TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === from))) fellBack({ sessionId: runtime.sessionId, worker, from, reason, tried: attempted });
+    return false;
+  }
+  fellBack({ sessionId: runtime.sessionId, worker, from, to: next.spec, reason });
   syncRuntimeModels(runtime, registry);
   Object.assign(task, { provider: next.provider, modelId: next.modelId, attemptedModels: attempted, status: "pending", ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
   for (const key of ["jobId", "startedAt", "endedAt", "output", "error", "gateNote"] as const) delete task[key];
@@ -154,8 +159,9 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
     const gateNote = status === "done" ? [ownershipNote(await runEntries(conversation, settled.entry ?? settled.answer!, settled.answer!)), gateNotes((await conversation.entries({ minEntryId: (settled.answer! + 1) as EntryId, order: "ascending" }, 20, undefined, BACKGROUND_CONTEXT)).items)].filter(Boolean).join("; ") || undefined : undefined;
     const detail = settled.status === "unanswered" && settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
     const error = status === "failed" ? `${settled.status === "unanswered" ? settled.reason : "Worker ended without an answer"}${detail}` : undefined;
-    let failedWorkflow = false;
+    let failedWorkflow = false, fallback: ModelFallback | undefined;
     await harness.commit(async (tx) => {
+      fallback = undefined;
       const state = await tx.doc(Workflows);
       const current = state.jobs.find((item) => item.id === job.id);
       if (!current || current.status !== "running") return;
@@ -173,7 +179,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
       if (workflowTask?.jobId === current.id && outcome) {
         // A worker that failed on its model for a while (not a follow-up, which keeps its conversation) retries on another;
         // its job stays failed with the error. A failed workflow's task takes the job's own outcome, in settleWorkflowTask.
-        if (finalStatus === "failed" && outcome.status === "running" && workflowTask.resume === undefined && settled.status === "unanswered" && isTransientModelError(settled.reason, settled.detail) && switchTaskModel(runtime, workflowTask)) return;
+        if (finalStatus === "failed" && outcome.status === "running" && workflowTask.resume === undefined && settled.status === "unanswered" && isTransientModelError(settled.reason, settled.detail) && switchTaskModel(runtime, workflowTask, `teamwork task ${current.taskIndex + 1} (${workflowTask.role}) of ${outcome.id}`, error ?? settled.reason, (event) => { fallback = event; })) return;
         if (outcome.status === "cancelling") {
           workflowTask.status = "aborted";
           workflowTask.endedAt = current.endedAt;
@@ -185,6 +191,7 @@ async function settleJob(runtime: DurableRuntime, job: Job) {
         else delete workflowTask.gateNote;
       }
     }, BACKGROUND_CONTEXT);
+    if (fallback) reportModelFallback(fallback);
     if (failedWorkflow) void abortWorkflowJobs(runtime, job.workflowId, job.id).catch(() => {});
     await (runtime as DrivableRuntime).flushUsage?.().catch(() => {});
     void drive(runtime).catch(() => {});

@@ -5,7 +5,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { registerLevelsProvider, type LevelsConfig } from "@minhtri2710/pi-durable-shared/levels";
+import { onModelFallback, registerLevelsProvider, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
 import { tmpdir as agentTmp } from "node:os";
 import { join as agentJoin } from "node:path";
@@ -1935,6 +1935,7 @@ test("an orchestrator whose model hits 429 model_cooldown past the harness's ret
   await withFauxLevels(async () => {
     const seen: string[] = [];
     const session = await runnerSession(fallbackOrchestrator(seen, (model) => model === "faux-1", "429 model_cooldown: all credentials for faux-1 are cooling down") as any);
+    const fallbacks: ModelFallback[] = [], stopFallbacks = onModelFallback((event) => fallbacks.push(event));
     try {
       await session.commands.teamwork.handler("approve sum-cli", session.ctx);
       await session.until("M2 on faux-1", async () => (await session.project()).current === "M2");
@@ -1944,6 +1945,9 @@ test("an orchestrator whose model hits 429 model_cooldown past the harness's ret
       const switched = await session.project();
       assert.deepEqual([switched.status, switched.current, switched.attemptedModels, switched.milestones![0].status, switched.milestones![0].endedAt], ["running", "M2", ["faux/faux-1"], "done", m1.endedAt]);
       assert.notEqual(switched.orchestrator!.conversationId, second);
+      // Reported once the new orchestrator is open, after the commit that moved the project.
+      await session.until("the switch's report", async () => fallbacks.length > 0);
+      assert.deepEqual(fallbacks.map(({ reason, ...event }) => ({ ...event, reason: /429 model_cooldown/.test(reason) })), [{ sessionId: session.ctx.sessionManager.getSessionId(), worker: "teamwork project sum-cli (orchestrator)", from: "faux/faux-1", to: "faux/faux-2", reason: true }], "the session that runs the project hears of the switch");
       await session.until("the project's end", async () => (await session.project()).status === "done");
       const done = await session.project();
       assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
@@ -1952,7 +1956,7 @@ test("an orchestrator whose model hits 429 model_cooldown past the harness's ret
       assert.deepEqual([...new Set(gates.flatMap((item) => item.tasks.map((task) => task.modelId)))], ["faux-2"], "the milestone's gates run on the fallback model");
       await session.until("the end follow-up", async () => session.sent.some((item) => /is done: all 2 milestones/.test(item.message.content)));
       assert.ok(!session.sent.some((item) => /failed|blocked/.test(item.message.content)), "the session never heard of a failure or a block");
-    } finally { await session.close(); }
+    } finally { stopFallbacks(); await session.close(); }
   });
 });
 
@@ -1961,6 +1965,7 @@ test("with every model of its level in cooldown the project blocks instead of fa
     const seen: string[] = [];
     let cooling = true;
     const session = await runnerSession(fallbackOrchestrator(seen, () => cooling, "model_cooldown: all credentials are cooling down") as any);
+    const fallbacks: ModelFallback[] = [], stopFallbacks = onModelFallback((event) => fallbacks.push(event));
     try {
       await session.commands.teamwork.handler("approve sum-cli", session.ctx);
       await session.until("the block", async () => (await session.project()).status === "blocked");
@@ -1968,6 +1973,8 @@ test("with every model of its level in cooldown the project blocks instead of fa
       assert.deepEqual([blocked.current, m1.status, blocked.error, blocked.attemptedModels], ["M2", "done", undefined, ["faux/faux-1", "faux/faux-2"]]);
       assert.match(blocked.blocker!.reason, /model_cooldown: all credentials are cooling down[\s\S]*models tried: faux\/faux-1, faux\/faux-2/);
       assert.match(blocked.blocker!.needs, /select another Pi model[\s\S]*resume the project; it continues from M2/);
+      await session.until("the block's report", async () => fallbacks.length > 1);
+      assert.deepEqual(fallbacks.map((event) => [event.worker, event.from, event.to, event.tried]), [["teamwork project sum-cli (orchestrator)", "faux/faux-1", "faux/faux-2", undefined], ["teamwork project sum-cli (orchestrator)", "faux/faux-2", undefined, ["faux/faux-1", "faux/faux-2"]]], "the session hears of the switch and of the block for want of models");
       await session.until("the blocked notice", async () => session.sent.some((item) => /is blocked and waits for you/.test(item.message.content)));
       await session.on.agent_settled({}, session.ctx);
       const notices = session.sent.filter((item) => /is blocked/.test(item.message.content));
@@ -1990,7 +1997,7 @@ test("with every model of its level in cooldown the project blocks instead of fa
       assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
       assert.equal(done.milestones![0].endedAt, m1.endedAt, "M1 was not redone");
       assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /^faux-1 [\s\S]*It was blocked: The orchestrator's run ended without an answer[\s\S]*The user's decision, which they approved for this project and you follow:\\nfaux-1's limit has reset; go on with it/);
-    } finally { await session.close(); }
+    } finally { stopFallbacks(); await session.close(); }
   });
 });
 
@@ -2006,6 +2013,7 @@ test("a gate task whose worker model hits 429 model_cooldown retries on the next
       if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_milestone", { summary: "sum.js done", evidence: "node --test passed" });
       return await turn("nothing to do");
     }) as any);
+    const fallbacks: ModelFallback[] = [], stopFallbacks = onModelFallback((event) => fallbacks.push(event));
     try {
       await session.commands.teamwork.handler("approve sum-cli", session.ctx);
       // The harness retries a 429 three times (2 s, 4 s, 8 s) before the run settles as a model error.
@@ -2019,10 +2027,11 @@ test("a gate task whose worker model hits 429 model_cooldown retries on the next
       assert.deepEqual(jobs.map((job) => job.status), ["failed", "done"], "the failed worker's job keeps its error, a fresh one ran on faux-2");
       assert.match(jobs[0].error!, /^model_error: .*429 model_cooldown/);
       assert.equal(critic.jobId, jobs[1].id);
+      assert.deepEqual(fallbacks.map(({ reason, ...event }) => ({ ...event, reason: /^model_error: .*429 model_cooldown/.test(reason) })), [{ sessionId: session.ctx.sessionManager.getSessionId(), worker: `teamwork task ${gate.tasks.indexOf(critic) + 1} (critic) of ${gate.id}`, from: "faux/faux-1", to: "faux/faux-2", reason: true }], "the session hears of the gate worker's switch");
       assert.ok(!session.sent.some((item) => /failed|blocked/.test(item.message.content)), "the session never heard of a failure");
       await session.commands.teamwork.handler("status", session.ctx);
       assert.match(session.notes.at(-1)!, /\n\nRecent traces:\nNo telemetry: a session without a directory records none\.$/);
-    } finally { await session.close(); }
+    } finally { stopFallbacks(); await session.close(); }
   });
 });
 
