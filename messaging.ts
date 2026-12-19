@@ -79,7 +79,12 @@ async function peerMessage(Workflows: WorkflowsDoc, ref: Messaging["ref"], calle
       }, BACKGROUND_CONTEXT);
       reached.push(names[index]);
     } catch (error) {
-      if (recipients.length === 1) throw error instanceof ConversationIdle ? new Error("Peer " + names[index] + " is between runs; a message reaches a peer only while it runs") : error;
+      if (error instanceof ConversationIdle) {
+        if (recipients.length === 1) throw new Error("Peer " + names[index] + " is between runs; a message reaches a peer only while it runs");
+        missed.push(names[index] + " (between runs)");
+        continue;
+      }
+      if (recipients.length === 1) throw error;
       missed.push(names[index]);
     }
   }

@@ -477,6 +477,32 @@ test("a post whose commit to one peer failed is stored and sent as its own messa
     const result = await (runtime as any).messaging.tool.execute({ action: "post", to: "all", text: "mine" }, { conversationId: jobs[0].conversationId, now: () => 2 }, {});
     assert.equal(result.output[0].text, "Sent #2 to explorer-3; not reached: explorer-2.");
     assert.deepEqual((await workflows()).workflows.find((item) => item.id === id)!.messages!.map((message) => [message.seq, message.from, message.text]), [[1, "explorer-3", "theirs"], [2, "explorer-1", "mine"]]);
+
+    // When a broadcast recipient throws ConversationIdle, it is skipped with an explicit reason while active peers still receive it;
+    // when every recipient is idle, nothing is stored and the error reports each skipped peer.
+    const { ConversationIdle } = await import("@earendil-works/pi-durable");
+    let idleTargets = new Set<number>([jobs[1].conversationId]);
+    (runtime.harness as any).conversation = async (conversationId: number, context: any) => {
+      const found = await conversation(conversationId as any, context);
+      if (!idleTargets.has(conversationId) || !found) return found;
+      const commit = async (fn: any, c: any) => {
+        await found.commit(async (tx: any) => {
+          await fn(tx);
+          throw new ConversationIdle(conversationId as any);
+        }, c);
+      };
+      return new Proxy(found, { get: (target, key) => key === "commit" ? commit : typeof (target as any)[key] === "function" ? (target as any)[key].bind(target) : (target as any)[key] });
+    };
+    const partial = await (runtime as any).messaging.tool.execute({ action: "post", to: "all", text: "partial-idle" }, { conversationId: jobs[0].conversationId, now: () => 3 }, {});
+    assert.equal(partial.output[0].text, "Sent #3 to explorer-3; not reached: explorer-2 (between runs).");
+    assert.deepEqual((await workflows()).workflows.find((item) => item.id === id)!.messages!.map((message) => [message.seq, message.text]), [[1, "theirs"], [2, "mine"], [3, "partial-idle"]]);
+
+    idleTargets = new Set([jobs[1].conversationId, jobs[2].conversationId]);
+    await assert.rejects(
+      (runtime as any).messaging.tool.execute({ action: "post", to: "all", text: "none-reached" }, { conversationId: jobs[0].conversationId, now: () => 4 }, {}),
+      /No peer could be reached: explorer-2 \(between runs\), explorer-3 \(between runs\)/,
+    );
+    assert.equal((await workflows()).workflows.find((item) => item.id === id)!.messages!.length, 3, "all-idle broadcast stores no message");
   } finally {
     (runtime.harness as any).conversation = conversation;
     while ((await workflows()).workflows.find((item) => item.id === id)!.status === "running") { gates.splice(0).forEach((open) => open()); await new Promise((resolve) => setTimeout(resolve, 10)); }
