@@ -6,10 +6,11 @@ import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-sch
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
+import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
@@ -156,6 +157,12 @@ export function validatePlan(brief: Readonly<ProjectBrief>, milestones: readonly
 export function planMarkdown(project: Readonly<Project>) {
   const milestones = project.milestones ?? [];
   return [`# ${project.name} plan`, "", ...(milestones.length ? ["| ID | Milestone | Goal | Requirements | Status |", "| --- | --- | --- | --- | --- |", ...milestones.map((milestone) => `| ${milestone.id} | ${cell(milestone.title)} | ${cell(milestone.goal)} | ${milestone.requirements.join(", ") || "-"} | ${milestone.status} |`)] : ["No plan yet: the orchestrator writes it with project_plan."]), ""].join("\n");
+}
+
+/** Writes the project's plan.md and progress.md from its stored state, each replaced whole: gates and orchestrators may read them at any moment. */
+export async function writeProjectArtifacts(project: Readonly<Project>) {
+  writeFileAtomic(artifactPath(project, "plan.md"), planMarkdown(project), 0o666);
+  writeFileAtomic(artifactPath(project, "progress.md"), progressMarkdown(project), 0o666);
 }
 
 export function progressMarkdown(project: Readonly<Project>) {
@@ -409,8 +416,7 @@ export function createProjectRunner(deps: RunnerDeps) {
   const writeArtifacts = (runtime: DurableRuntime, name: string) => writing = writing.catch(() => {}).then(async () => {
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
     if (!project) return;
-    await mkdir(dirname(project.requestPath), { recursive: true });
-    await Promise.all([writeFile(artifactPath(project, "plan.md"), planMarkdown(project)), writeFile(artifactPath(project, "progress.md"), progressMarkdown(project))]);
+    await writeProjectArtifacts(project);
   });
 
   /**

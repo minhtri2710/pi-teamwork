@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EXECUTION_PATHS, integrityMode, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, requestMarkdown, SHORTCUTS, tournament, validateBrief, type ProjectBrief } from "./project.ts";
-import { gateTasks, orchestratorInstructions, progressMarkdown, snapshotTree, tournamentKind, type Project } from "./project-runner.ts";
+import { artifactPath, gateTasks, orchestratorInstructions, planMarkdown, progressMarkdown, snapshotTree, tournamentKind, writeProjectArtifacts, type Project } from "./project-runner.ts";
 import { projectHead, projectLines } from "./project-view.ts";
 
 const brief = (over: Partial<ProjectBrief> = {}): ProjectBrief => ({
@@ -252,4 +252,39 @@ test("gateTasks runs every gate in round 1, then only the gates that failed the 
   assert.deepEqual(roles([round(1, [["critic", "APPROVE"], ["challenger", "FAIL"], ["auditor", "PASS"]])], 2), ["challenger"]);
   assert.deepEqual(roles([round(1, [["auditor", "FAIL"]], { success: true })], 2), ["critic", "challenger", "auditor"]);
   assert.deepEqual(roles([], 2), ["critic", "challenger", "auditor"]);
+});
+
+test("a reader of plan.md and progress.md while they are rewritten sees one whole version, never an empty or partial file", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { Worker } = await import("node:worker_threads");
+  const dir = await mkdtemp(join(tmpdir(), "teamwork-artifacts-"));
+  // Two states with large milestone text, so a write takes long enough to be seen half done.
+  const version = (fill: string): Project => ({ name: "sum-cli", cwd: dir, brief: brief(), mode: "demo", status: "running", requestPath: join(dir, "request.md"), createdAt: 0, current: "M2",
+    milestones: [{ id: "M1", title: fill.repeat(200_000), goal: "g", requirements: ["R1"], status: "done", endedAt: 0, summary: fill.repeat(1_000_000), evidence: "e" }, { id: "M2", title: "t", goal: "g", requirements: ["R2"], status: "running" }] });
+  const versions = [version("a"), version("b")];
+  const files = [artifactPath(versions[0], "plan.md"), artifactPath(versions[0], "progress.md")];
+  const whole = [versions.map(planMarkdown), versions.map(progressMarkdown)];
+  try {
+    await writeProjectArtifacts(versions[0]);
+    const stop = new Int32Array(new SharedArrayBuffer(4));
+    const reader = new Worker(`const { workerData: { files, whole, stop } } = require("node:worker_threads"), { readFileSync } = require("node:fs");
+      const bad = []; let reads = 0;
+      const read = () => files.forEach((file, index) => { const text = readFileSync(file, "utf8"); reads++; if (!whole[index].includes(text) && bad.length < 5) bad.push(\`\${file.split("/").pop()}: \${text.length} bytes\`); });
+      const { parentPort } = require("node:worker_threads");
+      read(); parentPort.postMessage("reading");
+      while (!Atomics.load(stop, 0)) read();
+      parentPort.postMessage({ bad, reads });`, { eval: true, workerData: { files, whole, stop } });
+    const failed = new Promise<never>((_, reject) => reader.once("error", reject));
+    // The rewrites start once the reader reads, so they overlap its reads even where a write is faster than a worker's start.
+    await Promise.race([new Promise((resolve) => reader.once("message", resolve)), failed]);
+    const result = Promise.race([new Promise<{ bad: string[]; reads: number }>((resolve) => reader.once("message", resolve)), failed]);
+    for (let index = 1; index <= 40; index++) await writeProjectArtifacts(versions[index % 2]);
+    Atomics.store(stop, 0, 1);
+    const { bad, reads } = await result;
+    assert.ok(reads > 0);
+    assert.deepEqual(bad, [], `${reads} reads`);
+    assert.deepEqual((await import("node:fs")).readdirSync(dir).sort(), ["plan.md", "progress.md"], "no temporary file is left");
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
