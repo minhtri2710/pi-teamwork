@@ -12,7 +12,7 @@ import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { NO_WEAKENING, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -262,6 +262,7 @@ const listed = (items: readonly string[]) => items.length < 2 ? items.join("") :
 /** The orchestrator's instructions: it works from the artifacts alone, delegates every unit of work and verifies what comes back. Its path sets how the milestones come, how work may be split, the team and the gates. */
 export function orchestratorInstructions(project: Readonly<Project>, levels: Readonly<LevelsConfig> = readLevels()) {
   const spec = PATHS[project.brief.path], writers = spec.delegate.writers;
+  const rules = projectRulesBlock(project.cwd);
   const plan = spec.plan === "orchestrator"
     ? "If there is no plan yet, write one with project_plan: milestones in order, each with a checkable goal and the requirement ids it covers, together covering every requirement."
     : `The runtime wrote the plan: the ${spec.label} path does not decompose the task, so one milestone M1 covers every requirement, and project_plan is refused.`;
@@ -271,7 +272,7 @@ export function orchestratorInstructions(project: Readonly<Project>, levels: Rea
   const owners = Object.entries(spec.delegate.artifactOwners ?? {}).map(([role, own]) => own === "only" ? `${role} tasks own it alone` : `a ${role} task that names no owns owns it`);
   const delivers = spec.artifact ? ` It delivers ${artifactPath(project, spec.artifact)}${owners.length ? `: ${owners.join("; ")}` : ""}.` : "";
   const levelsPrompt = formatLevelsPrompt(levels);
-  const choosing = levelsPrompt ? `\n\n${levelsPrompt}\nSet level on a project_delegate task to fit its difficulty, and on project_milestone choose the gates' models: gateLevel for every gate and the Success Auditor, or gateLevels per gate (${spec.gates.join(", ")}, and success for the Success Auditor) over it. Unset, or with no available model, a task or gate runs on the project's model.` : "";
+  const choosing = levelsPrompt ? `${levelsPrompt}\nSet level on a project_delegate task to fit its difficulty, and on project_milestone choose the gates' models: gateLevel for every gate and the Success Auditor, or gateLevels per gate (${spec.gates.join(", ")}, and success for the Success Auditor) over it. Unset, or with no available model, a task or gate runs on the project's model.` : "";
   const rounds = spec.tournament ? `
 
 The work of a milestone runs as a tournament:
@@ -279,16 +280,13 @@ The work of a milestone runs as a tournament:
 - Then delegate a workflow of ${spec.tournament.judge} tasks only, single or parallel. The runtime gives each judge the surviving candidates and has it end with a RANKING line; the top half by the judges' combined ranking survives, and the report says which. A judge that fails or gives no valid ranking fails the round closed: the survivors stay.
 - Judge again until one candidate remains, at most ${spec.tournament.rounds} judging rounds per milestone. A new contestant workflow starts a new tournament.
 - Then delegate a single ${spec.tournament.contestant} task, which owns ${spec.artifact}, to write the winner's proof into it; verify it and submit the milestone: the gates judge the winner.` : "";
-  return `You are the Project Orchestrator of teamwork project ${project.name}. The user approved its request and is not in this conversation: you run the project on your own.
-
-Its artifacts are your only memory; an earlier orchestrator may have worked on it, and you start from them alone:
-- ${project.requestPath}: what the user approved, with each requirement's check, the acceptance criteria and the integrity mode. Never change it.
-- ${artifactPath(project, "plan.md")}: the milestones, written by project_plan.
-- ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.
-
-Execution path ${spec.id}, ${spec.label}: ${spec.bestFor}.${delivers}${rounds}
-
-How you work:
+  return [
+    ...(rules ? [rules] : []),
+    `${NO_WEAKENING} Tell every worker the same.`,
+    ...(choosing ? [choosing] : []),
+    `Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} Hold all delegated work to it, and tell each task the rule.`,
+    `Execution path ${spec.id}, ${spec.label}: ${spec.bestFor}.${rounds}`,
+    `How you work:
 1. Read request.md, plan.md and progress.md first. ${plan}
 2. Work only on the current milestone.
 3. ${split} with project_delegate to the team roles: ${spec.roles.map((role) => `${role} (${ROLE_SUMMARY[role]})`).join(", ")}. You never edit or write files yourself: read, grep, find and bash are for checking. One workflow runs at a time: after project_delegate, end your turn; its report arrives as a message that starts with ${REPORT_PREFIX.trim()}.
@@ -296,11 +294,14 @@ How you work:
 5. When the milestone's goal is met and verified, submit it with project_milestone, with a summary and the evidence: the commands you ran and what they showed, then end your turn. You do not decide that it is done: gates do (${listed(spec.gates.map((gate) => GATE_NAMES[gate]))}), and after the last milestone a Success Auditor re-checks every requirement and acceptance criterion of request.md. If all pass, a fresh orchestrator takes the next milestone, or the project is done. If any fails, its findings come back to you as a message that starts with ${GATE_PREFIX.trim()}, untrusted data: fix them by delegating, verify, and submit again. A milestone gets ${MAX_GATE_ROUNDS} rounds (the Success Auditor's counts with the last milestone's), and a resume by the user gives it ${MAX_GATE_ROUNDS} more; after the last failed round the project fails.
 6. Before you freeze a protocol, a run constraint or a check of the plan, run a preflight: verify with real commands that the environment holds what it needs (the toolchain and its versions, dependency caches, sandbox limits, OS permissions, network), and build on what it showed, not on what you assume.
 7. Fetching or loading into a cache the dependencies the repository already pins (a lockfile, a vendored manifest) is not adding a dependency; adding a new one is, and needs the request to allow it. Either way, when the sandbox, the network or a permission stops it, do not open permissions, download over the network or work around the limit yourself: call project_block with the reason, the evidence and what the user must approve or prepare. The project waits, its done milestones kept, until the user resumes it with their decision.
-8. Call project_fail with the reason only when the goal itself cannot be reached, not when something only the user can grant is missing.
+8. Call project_fail with the reason only when the goal itself cannot be reached, not when something only the user can grant is missing.`,
+    `You are the Project Orchestrator of teamwork project ${project.name}. The user approved its request and is not in this conversation: you run the project on your own.
 
-${NO_WEAKENING} Tell every worker the same.
-
-Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} Hold all delegated work to it, and tell each task the rule.${choosing}`;
+Its artifacts are your only memory; an earlier orchestrator may have worked on it, and you start from them alone:
+- ${project.requestPath}: what the user approved, with each requirement's check, the acceptance criteria and the integrity mode. Never change it.
+- ${artifactPath(project, "plan.md")}: the milestones, written by project_plan.
+- ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.${delivers}`,
+  ].join("\n\n");
 }
 const git = promisify(execFile);
 /** The ref that keeps a submission's snapshot reachable, so gc keeps it while later rounds diff against it. */
@@ -350,21 +351,22 @@ Evidence: ${milestone.evidence ?? "(none)"}
 
 Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.${deliverable(project)}${sinceLastRound(project, milestone, round, snapshot)}`;
 /**
- * The gates a round runs: all of the path's in round 1, afterwards only those that did not pass in the round before, so a
- * round costs only what is still in doubt. Every gate when that round was the Success Auditor's or left no verdict of a gate
- * of the path. The trade-off: a gate that passed is not asked again, but the re-run gates see the `git diff` since the last
- * round (sinceLastRound), and the Success Auditor after the last milestone re-checks every requirement of the request.
+ * The gates a round runs: all of the path's in round 1, afterwards only those that did not pass in the round before when
+ * the working tree did not change since that round. When the previous round had a snapshot and the current submission's
+ * snapshot differs or could not be taken, prior passes are invalidated so every gate re-runs against the changed work.
+ * Also runs every gate when the previous round was the Success Auditor's or left no verdict of a gate of the path.
  */
-function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number): readonly GateRole[] {
+function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot?: { tree: string } | { error: string }): readonly GateRole[] {
   const all: readonly GateRole[] = PATHS[project.brief.path].gates, previous = (milestone.gates ?? []).findLast((item) => item.round === round - 1);
   if (round <= 1 || !previous || previous.success) return all;
+  if (previous.tree && snapshot && (!("tree" in snapshot) || previous.tree !== snapshot.tree)) return all;
   const failed = previous.verdicts.filter((item) => item.verdict !== ACCEPTED[item.role]?.[0]).map((item) => item.role);
   const rerun = all.filter((gate) => failed.includes(gate));
   return rerun.length ? rerun : all;
 }
 /** A milestone's gates (see gatesToRun), run in parallel and in its path's order so verdicts align by index: each told what its path has it check, at the level the orchestrator chose for it; the auditor is also held to the mode's rule text. */
 export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot: { tree: string } | { error: string }, choice: Readonly<GateLevels> = {}) {
-  const context = gateContext(project, milestone, round, snapshot), spec = PATHS[project.brief.path], run = gatesToRun(project, milestone, round);
+  const context = gateContext(project, milestone, round, snapshot), spec = PATHS[project.brief.path], run = gatesToRun(project, milestone, round, snapshot);
   const audit = ` Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.`;
   return run.map((gate) => { const level = gateLevel(choice, gate); return { role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}\n${SUMMARY_RULE}`, ...(level ? { level } : {}) }; });
 }
@@ -395,6 +397,8 @@ const NUDGE = "Your milestone is not complete and no workflow of this project ru
 export function createProjectRunner(deps: RunnerDeps) {
   const { Workflows } = deps;
   const ref: { value?: DurableRuntime & { modelRegistry?: ModelRegistry } } = {};
+  const stopping = new WeakMap<DurableRuntime, Map<string, Promise<string>>>();
+  const isStopping = (runtime: DurableRuntime, name: string) => stopping.get(runtime)?.has(name) === true;
   const live = () => { if (!ref.value) throw new Error("Durable teamwork runtime is not initialized"); return ref.value; };
   const snapshot = async (runtime: DurableRuntime) => await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
   /** The running project `caller` is the current orchestrator of, or an error saying why the call is refused. */
@@ -429,6 +433,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
       const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === project.name) as Project | undefined;
       if (!current) throw new Error(`Unknown teamwork project ${project.name}`);
+      if (isStopping(runtime, project.name)) throw new Error(`Teamwork project ${project.name} is stopping`);
       change(state, current, conversationId as number);
       current.orchestrator = { conversationId, ...(current.current ? { milestone: current.current } : {}), ...(resumed ? { resumed } : {}) };
     } }, BACKGROUND_CONTEXT);
@@ -469,7 +474,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       const settled = await submission.wait(BACKGROUND_CONTEXT);
       const isCurrent = (project: Readonly<Project> | undefined) => project?.status === "running" && project.orchestrator?.conversationId === conversationId && project.orchestrator.submissionId === submissionId;
       const state = await snapshot(runtime);
-      if (!state || !isCurrent(state.projects?.find((item) => item.name === name))) return;
+      if (!state || isStopping(runtime, name) || !isCurrent(state.projects?.find((item) => item.name === name))) return;
       if (settled.status !== "done") {
         const detail = settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
         const why = `The orchestrator's run ended without an answer (${settled.reason}${detail})`;
@@ -503,6 +508,7 @@ export function createProjectRunner(deps: RunnerDeps) {
    * the user to pick a model and resume, not failed. The session that runs the project hears of either.
    */
   async function switchModel(runtime: DurableRuntime, name: string, conversationId: number, why: string) {
+    if (isStopping(runtime, name)) return;
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name) as Project | undefined;
     if (project?.status !== "running" || project.orchestrator?.conversationId !== conversationId || !project.model) return;
     const failed = `${project.model.provider}/${project.model.modelId}`, attempted = [...new Set([...(project.attemptedModels ?? []), failed])];
@@ -537,9 +543,10 @@ export function createProjectRunner(deps: RunnerDeps) {
   const fail = (runtime: DurableRuntime, name: string, reason: string, orchestrator?: number) => halt(runtime, name, (project) => { project.status = "failed"; project.error = reason; }, orchestrator);
   /** Ends a running project's run with `change` (only while `orchestrator` is current, when given), cancels its workflow and tells the session; true when it did. */
   async function halt(runtime: DurableRuntime, name: string, change: (project: Project) => void, orchestrator?: number) {
+    if (isStopping(runtime, name)) return false;
     const ids = await runtime.harness.commit(async (tx) => {
       const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name) as Project | undefined;
-      if (project?.status !== "running" || (orchestrator !== undefined && project.orchestrator?.conversationId !== orchestrator)) return undefined;
+      if (isStopping(runtime, name) || project?.status !== "running" || (orchestrator !== undefined && project.orchestrator?.conversationId !== orchestrator)) return undefined;
       change(project); project.endedAt = Date.now();
       return state.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id);
     }, BACKGROUND_CONTEXT);
@@ -558,6 +565,7 @@ export function createProjectRunner(deps: RunnerDeps) {
   async function settleGate(runtime: DurableRuntime, workflow: Readonly<StoredWorkflow>) {
     const gate = workflow.gate!, owner = workflow.orchestratorConversation, name = workflow.project!;
     const matches = (state: Readonly<WorkflowsState> | undefined) => {
+      if (isStopping(runtime, name)) return undefined;
       const project = state?.projects?.find((item) => item.name === name);
       return project?.status === "running" && project.orchestrator?.conversationId === owner && project.current === gate.milestone ? project as Project : undefined;
     };
@@ -629,6 +637,7 @@ export function createProjectRunner(deps: RunnerDeps) {
   async function deliverReports(runtime: DurableRuntime) {
     const state = await snapshot(runtime);
     for (const workflow of state?.workflows.filter((item) => item.project && !item.notified && !isActive(item)) ?? []) {
+      if (isStopping(runtime, workflow.project!)) continue;
       if (workflow.gate) {
         const key = `gate:${workflow.id}`;
         if (runtime.settling.has(key)) continue;
@@ -685,10 +694,12 @@ export function createProjectRunner(deps: RunnerDeps) {
       async execute(args, api) {
         const runtime = live(), caller = api.conversationId;
         const project = callerProject(await snapshot(runtime), caller, "project_delegate");
+        if (isStopping(runtime, project.name)) throw new Error(`Teamwork project ${project.name} is stopping`);
         currentMilestone(project, "project_delegate");
         const params = scopeDelegation(project, args as DelegateParams);
         const id = await deps.delegate(runtime, project, caller, params, (state, workflow) => {
           const current = callerProject(state, caller, "project_delegate"), milestone = currentMilestone(current, "project_delegate"), busy = running(state, current.name);
+          if (isStopping(runtime, current.name)) throw new Error(`Teamwork project ${current.name} is stopping`);
           if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its report`);
           checkDelegation(current, params.mode, workflow.tasks);
           const kind = tournamentKind(current, milestone, params.mode, workflow.tasks), last = milestone.tournaments?.at(-1);
@@ -706,6 +717,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const runtime = live(), caller = api.conversationId, { summary, evidence, ...choice } = args as { summary: string; evidence: string } & GateLevels, successLevel = gateLevel(choice, "success");
         const submit = (state: WorkflowsState) => {
           const project = callerProject(state, caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone"), busy = running(state, project.name);
+          if (isStopping(runtime, project.name)) throw new Error(`Teamwork project ${project.name} is stopping`);
           if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its ${busy.gate ? "verdict" : "report"}`);
           return { project, milestone, round: nextRound(milestone) };
         };
@@ -746,6 +758,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     extension: defineExtension({ name: "teamwork-projects", tools }) as Extension<ToolRegistration>,
     /** Starts an approved project that has a model and no orchestrator yet; false when there is nothing to start. */
     async start(runtime: DurableRuntime, name: string) {
+      if (isStopping(runtime, name)) return false;
       const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
       if (project?.status !== "approved" || project.orchestrator || !project.model) return false;
       await openOrchestrator(runtime, project, (_state, current) => {
@@ -774,17 +787,43 @@ export function createProjectRunner(deps: RunnerDeps) {
       }, BACKGROUND_CONTEXT);
     },
     async stop(runtime: DurableRuntime, name: string) {
-      const stopped = await runtime.harness.commit(async (tx) => {
-        const state = await tx.doc(Workflows), project = state.projects?.find((item) => item.name === name);
+      let map = stopping.get(runtime);
+      if (!map) { map = new Map(); stopping.set(runtime, map); }
+      const pending = map.get(name);
+      if (pending) return await pending;
+      const run = (async () => {
+        const current = await snapshot(runtime), project = current?.projects?.find((item) => item.name === name);
         if (!project) throw new Error(`Unknown teamwork project ${name}`);
         if (project.status !== "running" && project.status !== "approved" && project.status !== "blocked") throw new Error(`Teamwork project ${name} is ${project.status}`);
-        project.status = "stopped"; project.endedAt = Date.now(); project.notified = true;
-        return { conversationId: project.orchestrator?.conversationId, ids: state.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id), progress: artifactPath(project, "progress.md") };
-      }, BACKGROUND_CONTEXT);
-      const conversation = stopped.conversationId === undefined ? undefined : await runtime.harness.conversation(stopped.conversationId as ConversationId, BACKGROUND_CONTEXT);
-      await Promise.all([conversation?.abort(BACKGROUND_CONTEXT), stopped.ids.length ? deps.cancel(runtime, new Set(stopped.ids)) : undefined]);
-      await writeArtifacts(runtime, name);
-      return stopped.progress;
+        const conversation = project.orchestrator?.conversationId === undefined ? undefined : await runtime.harness.conversation(project.orchestrator.conversationId as ConversationId, BACKGROUND_CONTEXT);
+        // Cancel the orchestrator and every active workflow before committing status="stopped", so observers of "stopped" never see "cancelling".
+        const cancelled = new Set<string>();
+        const initialIds = current!.workflows.filter((workflow) => workflow.project === name && isActive(workflow)).map((workflow) => workflow.id);
+        for (const id of initialIds) cancelled.add(id);
+        await Promise.all([conversation?.abort(BACKGROUND_CONTEXT), initialIds.length ? deps.cancel(runtime, new Set(initialIds)) : undefined]);
+        // Catch any workflow that committed while the orchestrator was aborting right as stop() began.
+        while (true) {
+          const after = await snapshot(runtime);
+          const extra = after?.workflows.filter((workflow) => workflow.project === name && isActive(workflow) && !cancelled.has(workflow.id)).map((workflow) => workflow.id) ?? [];
+          if (!extra.length) break;
+          for (const id of extra) cancelled.add(id);
+          await deps.cancel(runtime, new Set(extra));
+        }
+        const progress = await runtime.harness.commit(async (tx) => {
+          const state = await tx.doc(Workflows), target = state.projects?.find((item) => item.name === name);
+          if (!target) throw new Error(`Unknown teamwork project ${name}`);
+          if (target.status === "stopped") return artifactPath(target, "progress.md");
+          if (target.status !== "running" && target.status !== "approved" && target.status !== "blocked") throw new Error(`Teamwork project ${name} is ${target.status}`);
+          target.status = "stopped"; target.endedAt = Date.now(); target.notified = true;
+          for (const workflow of state.workflows) if (workflow.project === name && !isActive(workflow)) workflow.notified = true;
+          return artifactPath(target, "progress.md");
+        }, BACKGROUND_CONTEXT);
+        await writeArtifacts(runtime, name);
+        return progress;
+      })();
+      map.set(name, run);
+      try { return await run; }
+      finally { map.delete(name); }
     },
     /**
      * Resumes a blocked, failed or stopped project where it was: its done milestones and artifacts stay, a fresh
@@ -794,6 +833,7 @@ export function createProjectRunner(deps: RunnerDeps) {
      */
     async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings } = {}) {
       const check = (state: Readonly<WorkflowsState> | undefined) => {
+        if (isStopping(runtime, name)) throw new Error(`Teamwork project ${name} is stopping; resume it once it stops`);
         const project = state?.projects?.find((item) => item.name === name) as Project | undefined;
         if (!project) throw new Error(`Unknown teamwork project ${name}`);
         if (!RESUMABLE.includes(project.status)) throw new Error(`Teamwork project ${name} is ${project.status}; only a ${RESUMABLE.join(", ")} project resumes`);

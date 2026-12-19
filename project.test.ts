@@ -254,6 +254,33 @@ test("gateTasks runs every gate in round 1, then only the gates that failed the 
   assert.deepEqual(roles([], 2), ["critic", "challenger", "auditor"]);
 });
 
+test("orchestratorInstructions puts projectRulesBlock and static rules before dynamic project details", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { NO_WEAKENING } = await import("@minhtri2710/pi-durable-shared/worker-prompts");
+  const dir = await mkdtemp(join(tmpdir(), "teamwork-rules-"));
+  try {
+    await writeFile(join(dir, "AGENTS.md"), "Always run checks.\n");
+    const project: Project = { name: "sum-cli", cwd: dir, brief: brief(), mode: "demo", status: "running", requestPath: join(dir, ".teamwork/sum-cli/request.md"), createdAt: 0 };
+    const text = orchestratorInstructions(project, { easy: [{ model: "p/small" }] });
+    const rulesAt = text.indexOf("Always run checks.");
+    const weakeningAt = text.indexOf(NO_WEAKENING);
+    const levelsAt = text.indexOf("- easy: p/small");
+    const dynamicAt = text.indexOf("You are the Project Orchestrator of teamwork project sum-cli.");
+    assert.ok(rulesAt >= 0 && weakeningAt > rulesAt && levelsAt > weakeningAt && dynamicAt > levelsAt, text);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("gateTasks invalidates prior passing gates on round 2+ when the tree changed or snapshot failed, and preserves them when unchanged", () => {
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
+  const r1 = { round: 1, workflow: "g1", pass: false, at: 0, tree: "aaa", verdicts: [{ role: "critic", verdict: "APPROVE" }, { role: "challenger", verdict: "FAIL" }, { role: "auditor", verdict: "PASS" }] };
+  const milestone = { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running" as const, gates: [r1] };
+  assert.deepEqual(gateTasks(project, milestone, 2, { tree: "aaa" }).map((task) => task.role), ["challenger"]);
+  assert.deepEqual(gateTasks(project, milestone, 2, { tree: "bbb" }).map((task) => task.role), ["critic", "challenger", "auditor"]);
+  assert.deepEqual(gateTasks(project, milestone, 2, { error: "git failed" }).map((task) => task.role), ["critic", "challenger", "auditor"]);
+});
+
 test("a reader of plan.md and progress.md while they are rewritten sees one whole version, never an empty or partial file", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

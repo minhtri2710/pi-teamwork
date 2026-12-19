@@ -74,8 +74,9 @@ export function bashMayWrite(command: string): boolean {
     || GIT_WRITE.test(text)
     || /\bcargo\s+fix\b|\bgo\s+generate\b/.test(text)
     || /\b(npm|pnpm|yarn|bun)\s+(install|i|add|remove|rm|uninstall|update|up)\b/.test(text)
-    // Scripts and runners can do anything, so they count, except a script named test or a make target that only checks.
-    || /\b(npm|pnpm|yarn|bun)\s+(run|exec)\s+(?!test\b|test:)/.test(text)
+    // Scripts and runners can do anything, so they count, except test/typecheck/lint scripts (without fix/write flags) or make targets that only check.
+    || /\b(npm|pnpm|yarn|bun)\s+exec\s+(?!test\b|test:)/.test(text)
+    || /\b(npm|pnpm|yarn|bun)\s+run\s+(?!test\b|test:|(?:typecheck|lint)(?=\s|$|[|;&)])(?![^|;&]*\s(?:--fix|--write|-w)\b))/.test(text)
     || /\bmake\b(?!\s+(test|check)\b)/.test(text)
     || /\b(eslint|ruff)\b[^|;&]*\s--fix\b|\b(prettier|biome)\b[^|;&]*\s(--write|-w)\b|\bgofmt\b[^|;&]*\s-w\b|\bcargo\s+fmt\b(?![^|;&]*--check)|\bblack\b(?![^|;&]*--check)/.test(text)
     || /\b(python3?|node|ruby|perl|bun|deno|tsx|ts-node)\b/.test(text) && /\s-[a-zA-Z]*[ec]\b|<<|\.(py|js|mjs|cjs|ts|rb|pl)\b/.test(text);

@@ -2149,3 +2149,89 @@ test("without a levels provider (pi-utils not loaded) the orchestrator is told n
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => `${task.role} ${task.modelId}:${task.thinkingLevel}`)), [["critic faux-1:off", "challenger faux-1:off", "auditor faux-1:off"], ["auditor faux-1:off"]]);
   } finally { await session.close(); }
 });
+
+test("prepareWorkflow puts AGENTS.md and static rules before role instructions and dynamic details, and rejects ownershipConflicts before resolveLevel", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { JUDGMENT } = await import("@minhtri2710/pi-durable-shared/worker-prompts");
+  const { modelLoad, resetModelLoad } = await import("@minhtri2710/pi-durable-shared/levels");
+  const repo = await ownedRepo();
+  await writeFile(agentJoin(repo, "AGENTS.md"), "Keep edits minimal.\n");
+  const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "faux/faux" }] }));
+  try {
+    resetModelLoad();
+    await assert.rejects(
+      tools.teamwork_workflow.execute("id", { mode: "parallel", tasks: [{ role: "worker", task: "a", owns: ["src/"], level: "hard" }, { role: "worker", task: "b", owns: ["src/a.ts"], level: "hard" }] }, undefined, undefined, { ...ctx, cwd: repo }),
+      /Tasks worker-1 and worker-2 own overlapping paths/,
+    );
+    assert.equal(modelLoad().size, 0, "resolveLevel must not record a pick when ownershipConflicts rejects");
+    faux.setResponses([fauxAssistantMessage("done")]);
+    await tools.teamwork_workflow.execute("id", { mode: "single", review: true, testCommand: "npm test", tasks: [{ role: "worker", task: "do it", owns: ["a.txt"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+    const inst = (await workflows()).workflows[0]!.tasks[0]!.instructions;
+    const roleAt = inst.indexOf("Own the problem your task states");
+    const rulesAt = inst.indexOf("Keep edits minimal.");
+    const judgmentAt = inst.indexOf(JUDGMENT);
+    const weakeningAt = inst.indexOf(NO_WEAKENING);
+    const scratchAt = inst.indexOf("Your scratch directory is ");
+    const checkedAt = inst.indexOf("Your answer is checked by running npm test");
+    assert.ok(roleAt === 0 && rulesAt > roleAt && judgmentAt > rulesAt && weakeningAt > judgmentAt && scratchAt > weakeningAt && checkedAt > scratchAt, inst);
+  } finally {
+    unregister();
+    resetModelLoad();
+    await closeDurableRuntime(ctx, "pi-teamwork");
+  }
+});
+
+test("stop() awaits cancellation before committing status=stopped, deduplicates concurrent stops, and blocks resume while stopping", async () => {
+  const { Workflows } = await import("./index.ts");
+  const { createProjectRunner } = await import("./project-runner.ts");
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
+  let releaseCancel!: () => void;
+  const cancelGate = new Promise<void>((resolve) => { releaseCancel = resolve; });
+  let cancelCalls = 0;
+  let cancelStarted!: () => void;
+  const started = new Promise<void>((resolve) => { cancelStarted = resolve; });
+  const runner = createProjectRunner({
+    Workflows,
+    delegate: async () => "w1",
+    cancel: async (rt, ids) => {
+      cancelCalls++;
+      cancelStarted();
+      await cancelGate;
+      await rt.harness.commit(async (tx) => {
+        for (const wf of (await tx.doc(Workflows)).workflows) if (ids.has(wf.id)) {
+          wf.status = "cancelled";
+          for (const task of wf.tasks) task.status = "aborted";
+        }
+      }, BACKGROUND_CONTEXT);
+    },
+    report: async () => "",
+    notify: () => {},
+  });
+  await runtime.harness.commit(async (tx) => {
+    const state = await tx.doc(Workflows);
+    state.projects = [{
+      name: "p1", cwd: WORK_DIR, status: "running", mode: "demo", requestPath: agentJoin(WORK_DIR, "request.md"), createdAt: 0,
+      brief: { name: "p1", objective: "o", purpose: "demo", audience: "a", path: "code", requirements: [{ id: "R1", text: "t", verify: { kind: "test", detail: "d" } }], acceptance: ["a"], ruledOut: [] },
+      milestones: [{ id: "M1", title: "m", goal: "g", requirements: ["R1"], status: "running" }], current: "M1",
+    } as any];
+    state.workflows.push({ id: "w1", project: "p1", mode: "single", cwd: WORK_DIR, tasks: [{ role: "worker", task: "t", instructions: "i", tools: ["read"], provider: "p", modelId: "m", thinkingLevel: "off", status: "running" }], status: "running" } as any);
+  }, BACKGROUND_CONTEXT);
+  const stop1 = runner.stop(runtime, "p1");
+  const stop2 = runner.stop(runtime, "p1");
+  await started;
+  const mid = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+  assert.equal(mid?.projects?.[0]?.status, "running", "status must not become stopped while cancel is still running");
+  await assert.rejects(runner.resume(runtime, "p1"), /is stopping/);
+  releaseCancel();
+  const [p1, p2] = await Promise.all([stop1, stop2]);
+  assert.equal(p1, p2);
+  assert.equal(cancelCalls, 1, "concurrent duplicate stops share one cancel");
+  const after = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
+  assert.equal(after?.projects?.[0]?.status, "stopped");
+  assert.equal(after?.workflows?.[0]?.status, "cancelled");
+  assert.equal(after?.workflows?.[0]?.notified, true);
+  await assert.rejects(runner.stop(runtime, "p1"), /is stopped/);
+  await closeDurableRuntime(ctx, "pi-teamwork-test");
+});

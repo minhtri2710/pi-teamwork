@@ -88,6 +88,7 @@ export const openTeamworkPane = (ctx: ExtensionContext, source: PaneSource) => {
         // An active workflow's detail also shows what no commit records, its elapsed times and a worktree's git status,
         // so it is read again on this timer while it is open.
         const timer = setInterval(() => { if (latest.find((workflow) => workflow.id === id)?.active) load(); }, DETAIL_REFRESH_MS);
+        timer.unref?.();
         refresh = load;
         load();
         return () => { stopped = true; clearInterval(timer); if (refresh === load) refresh = undefined; };

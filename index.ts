@@ -99,10 +99,10 @@ const afterSettle = (runtime: DurableRuntime) => { (runtime as DrivableRuntime).
 const delivery = processState("pi-teamwork.delivery", () => ({}) as { deliver?: (runtime: DurableRuntime) => void; flushUsage?: (runtime: DurableRuntime) => Promise<void> });
 const drive = (runtime: DrivableRuntime) => runtime.requestDrive?.() ?? Promise.resolve();
 
-/** A role's instructions with the judgment rule and the project's AGENTS.md rules appended. */
-function withRules(instructions: string, cwd: string) {
+/** A role's instructions followed by project AGENTS.md and static rules before dynamic details (role text leads for durable-runtime.test.ts). */
+function withRules(instructions: string, cwd: string, extraStatic?: string) {
   const rules = projectRulesBlock(cwd);
-  return `${instructions}\n${JUDGMENT}${rules ? `\n\n${rules}` : ""}`;
+  return `${instructions}\n${rules ? `${rules}\n\n` : ""}${JUDGMENT}${extraStatic ? `\n\n${extraStatic}` : ""}`;
 }
 /** Every entry of a conversation from `first` to `last`, in order. */
 async function runEntries(conversation: { entries: Conversation["entries"] }, first: number, last: number) {
@@ -419,7 +419,7 @@ function syncWidget(s: SessionUiState, ui: Ui) {
     // The elapsed times tick only while a task runs.
     const tick = () => {
       const running = s.state?.workflows.some((workflow) => workflow.tasks.some((task) => task.status === "running")) === true;
-      if (running && !timer) timer = setInterval(() => tui.requestRender(), 1000);
+      if (running && !timer) { timer = setInterval(() => tui.requestRender(), 1000); timer.unref?.(); }
       else if (!running && timer) { clearInterval(timer); timer = undefined; }
     };
     const handle = { sync() { tick(); tui.requestRender(); } };
@@ -782,9 +782,18 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   // Checked like a task's model, so a typo or a model without credentials starts nothing.
   if (params.reviewModel) resolveModel(env.modelRegistry, params.reviewModel);
   const levels = readLevels();
-  const tasks: Task[] = await Promise.all(params.tasks.map(async (task) => {
+  const hasChecks = Boolean(params.review || params.testCommand?.trim());
+  const validated = params.tasks.map((task) => {
     const role = roles.get(task.role);
     if (!role) throw new Error(`Unknown role "${task.role}"; define it with teamwork_define_role first`);
+    const owns = task.owns ? normalizeOwned(env.cwd, task.owns) : SCRATCH_ONLY.has(task.role) ? [] : undefined;
+    return { task, role, owns };
+  });
+  if (params.mode === "parallel") {
+    const names = peerNames(params.tasks), [conflict] = ownershipConflicts(validated.map((entry, index) => ({ name: names[index], owns: entry.owns })));
+    if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
+  }
+  const tasks: Task[] = await Promise.all(validated.map(async ({ task, role, owns }) => {
     // The task's tools replace the role's; the expanded names are what the worker gets. A custom role keeps its list as given.
     const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools))).map((tool) => tool.name);
     // Task over role over session, each a named model over its level's least busy available one, checked here so a model that is
@@ -792,12 +801,8 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
     const taskLevel = task.model ? undefined : resolveLevel(env.modelRegistry, task.level, levels);
     const roleLevel = task.model || taskLevel || role.model ? undefined : resolveLevel(env.modelRegistry, role.level, levels);
     const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model ?? roleLevel?.spec, task.model ?? taskLevel?.spec));
-    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd), tools, ...(task.owns ? { owns: normalizeOwned(env.cwd, task.owns) } : SCRATCH_ONLY.has(task.role) ? { owns: [] } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking ?? roleLevel?.thinking, task.thinking ?? taskLevel?.thinking), status: "pending" as const };
+    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd, hasChecks ? NO_WEAKENING : undefined), tools, ...(owns ? { owns } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking ?? roleLevel?.thinking, task.thinking ?? taskLevel?.thinking), status: "pending" as const };
   }));
-  if (params.mode === "parallel") {
-    const names = peerNames(tasks), [conflict] = ownershipConflicts(tasks.map((task, index) => ({ name: names[index], owns: task.owns })));
-    if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
-  }
   const id = crypto.randomUUID().slice(0, 8);
   const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
   try {
@@ -815,7 +820,7 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
     const limit = !task.owns ? "" : `${task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory` : "You may edit and write only in your scratch directory"}; any other edit or write is blocked, and a command that changes another file is flagged in your report. `;
     task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
   }
-  if (params.review || params.testCommand?.trim()) for (const task of tasks) task.instructions += `\n\n${NO_WEAKENING} Your answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
+  if (hasChecks) for (const task of tasks) task.instructions += `\n\nYour answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
   const workflow: Workflow = { id, mode: params.mode, cwd: env.cwd, ...await launchBaseline(env.cwd), ...(gate ? { gate } : {}), ...(params.async ? { async: true } : {}), ...env.settings, ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
   if (peered(workflow)) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
   return { runtime, workflow, trees };
