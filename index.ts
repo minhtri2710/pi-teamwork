@@ -16,15 +16,15 @@ import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, 
 import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
-import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
+import { formatElapsed, plain, preview, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { entryText, JUDGMENT, NO_WEAKENING, orderWorkerInstructions, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
-import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { closeWorkerHost, configureWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
+import { codemodeOf, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { flushDurableUsage, getDurableRuntime, closeDurableRuntime, hasDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
+import { flushDurableUsage, getDurableRuntime, hasDurableRuntime, isOpen, syncRuntimeModels, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { assistantText, builtInTools, callSummary, chainContext, gateNotes, PEER_PREFIX, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { createMessaging, type Messaging } from "./messaging.ts";
 import { activeTaskSlots, brief, cancelWorkflow, checklist, finishCancelling, MARK, rolesSummary, taskNames, type ChecklistKind, nextPendingTask, prunable, settleWorkflowTask } from "./workflow-state.ts";
@@ -356,7 +356,7 @@ async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId();
   const s = stateForSession(sid);
   const hadRuntime = s.runtime !== undefined;
-  holdWorkerMcp(sessionHolder("pi-teamwork", ctx)); holdWorkerCodemode(sessionHolder("pi-teamwork", ctx));
+  holdWorkers("pi-teamwork", ctx);
   let runtime: DrivableRuntime;
   const messaging = createMessaging(Workflows), projects = createProjectRunner({ Workflows, delegate, cancel: cancelWorkflows, report: async (workflow) => plain(withDirty(reportOf(workflow), workflow.status === "done" ? [] : await uncommittedWork(workflow))), notify: (runtime) => (runtime as DrivableRuntime).deliverAsync?.() });
   try {
@@ -374,7 +374,7 @@ async function openRuntime(ctx: ExtensionContext) {
     if (!isOpen(ctx, "pi-teamwork", runtime)) throw new Error("Durable teamwork runtime closed");
   } catch (error) {
     // Release claims taken above only when no active open runtime for this session already holds them.
-    if (!hadRuntime && !s.runtime) await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-teamwork", ctx)), releaseWorkerCodemode(sessionHolder("pi-teamwork", ctx))]);
+    if (!hadRuntime && !s.runtime) await releaseWorkers("pi-teamwork", ctx).catch(() => {});
     throw error;
   }
   s.runtime = runtime;
@@ -838,8 +838,8 @@ async function delegate(runtime: DurableRuntime, project: Readonly<Project>, cal
 }
 
 export default function (pi: ExtensionAPI) {
-  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
-  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
+  // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
+  configureWorkerHost(pi);
   (globalThis as Record<symbol, unknown>)[INSTANCE] = instance;
   instance.retired = false;
   // Async results reach the model once: as a follow-up when Pi is idle, then `notified` is stored, so a restart between
@@ -1067,7 +1067,6 @@ export default function (pi: ExtensionAPI) {
       } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
     } else pi.sendUserMessage(scopingPrompt(input), { deliverAs: "followUp" });
   } });
-  pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   pi.on("agent_start", (_event, ctx) => { stateForSession(ctx.sessionManager.getSessionId()).busy = true; });
   pi.on("agent_settled", async (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
@@ -1075,7 +1074,6 @@ export default function (pi: ExtensionAPI) {
     if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(sid, await openRuntime(ctx));
   });
   pi.on("session_start", (_event, ctx) => {
-    configureWorkerCodemode(codemodeOf(pi.getSettings() as any));
     const sid = ctx.sessionManager.getSessionId();
     ended.delete(sid);
     void resumeJobs(ctx).then(async () => {
@@ -1102,10 +1100,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (sessionStates.size === 0) guards()?.closed("teamwork");
       if (runtimeToFlush) await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
-      // The runtime closes first: its workers' tools use the MCP connections and the sandbox until it has.
-      const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, "pi-teamwork")]);
-      const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-teamwork", ctx)), releaseWorkerCodemode(sessionHolder("pi-teamwork", ctx))]);
-      for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
+      await closeWorkerHost(ctx, "pi-teamwork");
     } else if (runtimeToFlush) {
       await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
     }
