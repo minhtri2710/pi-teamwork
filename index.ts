@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
+import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, resolveLevel, TASK_LEVELS, type ModelFallback, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
@@ -101,7 +101,7 @@ const drive = (runtime: DrivableRuntime) => runtime.requestDrive?.() ?? Promise.
 
 /** A role's instructions followed by project AGENTS.md and static rules before dynamic details (role text leads for durable-runtime.test.ts). */
 function withRules(instructions: string, cwd: string, extraStatic?: string) {
-  const rules = projectRulesBlock(cwd);
+  const rules = projectRulesBlock(cwd, getAgentDir());
   return `${instructions}\n${rules ? `${rules}\n\n` : ""}${JUDGMENT}${extraStatic ? `\n\n${extraStatic}` : ""}`;
 }
 /** Every entry of a conversation from `first` to `last`, in order. */
@@ -254,8 +254,8 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
     if (!conversation) throw new Error("The worker's conversation is gone");
     await conversation.commit((tx) => record(tx, task.resume!), BACKGROUND_CONTEXT);
   } else {
-    const picked = await selectWorkerTools(task.tools), messaging = (runtime as DrivableRuntime).messaging;
-    const agent = await workerAgentOptions(runtime, { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, instructions: task.instructions, compaction: workflow.compaction, codemode: workflow.codemode, tools: picked, ...(peered(workflow) && messaging ? { extraTools: [messaging.tool] } : {}) });
+    const picked = await selectWorkerTools(task.tools, getAgentDir()), messaging = (runtime as DrivableRuntime).messaging;
+    const agent = await workerAgentOptions(runtime, { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, agentDir: getAgentDir(), instructions: task.instructions, compaction: workflow.compaction, codemode: workflow.codemode, tools: picked, ...(peered(workflow) && messaging ? { extraTools: [messaging.tool] } : {}) });
     const cwd = task.cwd ?? workflow.cwd;
     if (task.scratch) { await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
@@ -358,9 +358,9 @@ async function openRuntime(ctx: ExtensionContext) {
   let runtime: DrivableRuntime;
   const messaging = createMessaging(Workflows), projects = createProjectRunner({ Workflows, delegate, cancel: cancelWorkflows, report: async (workflow) => plain(withDirty(reportOf(workflow), workflow.status === "done" ? [] : await uncommittedWork(workflow))), notify: (runtime) => (runtime as DrivableRuntime).deliverAsync?.() });
   try {
-    const [mcpResult, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
+    const [mcpResult, coding] = await Promise.all([workerMcp(getAgentDir()), workerCodingTools()]);
     if (ended.has(sid)) throw new Error("Durable teamwork runtime closed");
-    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, SearchTools, ...mcpResult.extensions, workerCodemode(), messaging.extension, projects.extension, createGatesExtension(), createOwnershipExtension(), ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, PEER_PREFIX, REPORT_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
+    runtime = await getDurableRuntime(ctx, "pi-teamwork", [coding, searchTools(getAgentDir()), ...mcpResult.extensions, workerCodemode(), messaging.extension, projects.extension, createGatesExtension(), createOwnershipExtension(), ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, PEER_PREFIX, REPORT_PREFIX] }) ?? [])] as Extension<ToolRegistration>[]);
     // The runtime that is kept keeps the tool its workers were given, and that tool learns the runtime.
     runtime.messaging ??= messaging;
     runtime.messaging.ref.value = runtime;
@@ -795,7 +795,7 @@ async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: Workfl
   }
   const tasks: Task[] = await Promise.all(validated.map(async ({ task, role, owns }) => {
     // The task's tools replace the role's; the expanded names are what the worker gets. A custom role keeps its list as given.
-    const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools))).map((tool) => tool.name);
+    const tools = (await selectWorkerTools(task.tools ?? (DEFAULT_ROLES.has(task.role) ? builtInTools(role.tools) : role.tools), getAgentDir())).map((tool) => tool.name);
     // Task over role over session, each a named model over its level's least busy available one, checked here so a model that is
     // missing or has no credentials starts nothing; a level with no available model falls through to the next choice.
     const taskLevel = task.model ? undefined : resolveLevel(env.modelRegistry, task.level, levels);
@@ -893,7 +893,7 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(params.name)) throw new Error("Role names must use letters, digits, _ or -");
       if (DEFAULT_ROLES.has(params.name)) throw new Error(`"${params.name}" is a built-in role; choose another name`);
-      const tools = (await selectWorkerTools(params.tools === undefined ? ["read"] : [...params.tools])).map((tool) => tool.name);
+      const tools = (await selectWorkerTools(params.tools === undefined ? ["read"] : [...params.tools], getAgentDir())).map((tool) => tool.name);
       if (params.model) resolveModel(ctx.modelRegistry, params.model);
       const runtime = await openRuntime(ctx);
       await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows);

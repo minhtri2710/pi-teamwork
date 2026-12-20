@@ -209,11 +209,12 @@ test("a role defined in a fresh session is found by the next workflow", async ()
 // rg and fd as Pi's tools find them: on PATH or in Pi's own bin, which only Pi's tools download.
 const searchBinaries = ["rg", "fd"].every((name) => [...(process.env.PATH ?? "").split(":"), `${process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME}/.pi/agent`}/bin`].some((dir) => dir && existsSync(`${dir}/${name}`)));
 test("roles may list the read-only grep and find tools, which search without a shell", { skip: searchBinaries ? false : "rg and fd are not installed" }, async () => {
-  const { SearchTools } = await import("@minhtri2710/pi-durable-shared/search-tools");
+  const { searchTools } = await import("@minhtri2710/pi-durable-shared/search-tools");
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
-  const tool = (name: string) => SearchTools.tools!.find((item) => item.name === name)! as any;
+  const tool = (name: string, dir = getAgentDir()) => searchTools(dir).tools!.find((item) => item.name === name)! as any;
   const api = { env: new NodeExecutionEnv({ cwd: process.cwd() }) } as any;
-  const text = async (name: string, args: object) => (await tool(name).execute(args, api, BACKGROUND_CONTEXT)).output[0].text as string;
+  const text = async (name: string, args: object, dir?: string) => (await tool(name, dir).execute(args, api, BACKGROUND_CONTEXT)).output[0].text as string;
   assert.match(await text("grep", { pattern: "roles may list the read-only", glob: "*.test.ts" }), /durable-runtime\.test\.ts:\d+:/);
   assert.equal(await text("grep", { pattern: "$(touch pwned)", fixed: true, path: "README.md" }), "(no matches)");
   assert.match(await text("find", { pattern: "^package\\.json$" }), /package\.json/);
@@ -226,10 +227,8 @@ test("roles may list the read-only grep and find tools, which search without a s
   const agentDir = await (await import("node:fs/promises")).mkdtemp(`${(await import("node:os")).tmpdir()}/teamwork-agent-`);
   await (await import("node:fs/promises")).mkdir(`${agentDir}/bin`);
   await (await import("node:fs/promises")).writeFile(`${agentDir}/bin/rg`, "#!/bin/sh\necho from-pi-bin\n", { mode: 0o755 });
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  try { assert.equal((await text("grep", { pattern: "x" })).trim(), "from-pi-bin"); }
-  finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; await (await import("node:fs/promises")).rm(agentDir, { recursive: true, force: true }); }
+  try { assert.equal((await text("grep", { pattern: "x" }, agentDir)).trim(), "from-pi-bin"); }
+  finally { await (await import("node:fs/promises")).rm(agentDir, { recursive: true, force: true }); }
   // A search past the output limit stops there instead of failing.
   assert.match(await text("grep", { pattern: ".", path: "node_modules" }), /\(truncated; narrow the pattern or path\)$/);
 });

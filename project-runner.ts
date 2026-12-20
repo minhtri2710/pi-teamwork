@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -262,7 +262,7 @@ const listed = (items: readonly string[]) => items.length < 2 ? items.join("") :
 /** The orchestrator's instructions: it works from the artifacts alone, delegates every unit of work and verifies what comes back. Its path sets how the milestones come, how work may be split, the team and the gates. */
 export function orchestratorInstructions(project: Readonly<Project>, levels: Readonly<LevelsConfig> = readLevels()) {
   const spec = PATHS[project.brief.path], writers = spec.delegate.writers;
-  const rules = projectRulesBlock(project.cwd);
+  const rules = projectRulesBlock(project.cwd, getAgentDir());
   const plan = spec.plan === "orchestrator"
     ? "If there is no plan yet, write one with project_plan: milestones in order, each with a checkable goal and the requirement ids it covers, together covering every requirement."
     : `The runtime wrote the plan: the ${spec.label} path does not decompose the task, so one milestone M1 covers every requirement, and project_plan is refused.`;
@@ -429,7 +429,7 @@ export function createProjectRunner(deps: RunnerDeps) {
    */
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project, conversationId: number) => void, committed?: () => void, resumed?: string) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
-    const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(builtInTools(["read", "grep", "find", "bash"])), extraTools: tools });
+    const agent = await workerAgentOptions(runtime, { model: project.model, thinkingLevel: project.thinking ?? "medium", cwd: project.cwd, agentDir: getAgentDir(), instructions: orchestratorInstructions(project), compaction: project.settings?.compaction, codemode: project.settings?.codemode, tools: await selectWorkerTools(builtInTools(["read", "grep", "find", "bash"]), getAgentDir()), extraTools: tools });
     const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
       const state = await tx.doc(Workflows), current = state.projects?.find((item) => item.name === project.name) as Project | undefined;
       if (!current) throw new Error(`Unknown teamwork project ${project.name}`);
