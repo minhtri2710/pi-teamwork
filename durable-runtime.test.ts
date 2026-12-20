@@ -673,7 +673,7 @@ test("a transcript shows a worker's prompt as a [system] line, and entryId shows
   const full = await tools.teamwork_transcript.execute("id", { jobId: job, entryId: Number(line[1]) }, undefined, undefined, ctx);
   assert.equal(full.details.entries.length, 1);
   assert.match(full.content[0].text, /## tool codemode\n[^\n]*[\s\S]*api\(/);
-  assert.match(full.content[0].text, /<instructions>\nExplore the repository read-only/);
+  assert.match(full.content[0].text, /<instructions>\n[^<]*\n\nExplore the repository read-only[^<]*<\/instructions>/);
   await assert.rejects(tools.teamwork_transcript.execute("id", { jobId: job, entryId: 999999 }, undefined, undefined, ctx), /has no entry 999999/);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
@@ -2175,7 +2175,7 @@ test("without a levels provider (pi-utils not loaded) the orchestrator is told n
   } finally { await session.close(); }
 });
 
-test("prepareWorkflow puts AGENTS.md and static rules before role instructions and dynamic details, and rejects ownershipConflicts before resolveLevel", async () => {
+test("prepareWorkflow puts AGENTS.md and the shared rules first, then role instructions and dynamic details, and rejects ownershipConflicts before resolveLevel", async () => {
   const { writeFile } = await import("node:fs/promises");
   const { JUDGMENT } = await import("@minhtri2710/pi-durable-shared/worker-prompts");
   const { modelLoad, resetModelLoad } = await import("@minhtri2710/pi-durable-shared/levels");
@@ -2199,7 +2199,7 @@ test("prepareWorkflow puts AGENTS.md and static rules before role instructions a
     const weakeningAt = inst.indexOf(NO_WEAKENING);
     const scratchAt = inst.indexOf("Your scratch directory is ");
     const checkedAt = inst.indexOf("Your answer is checked by running npm test");
-    assert.ok(roleAt === 0 && rulesAt > roleAt && judgmentAt > rulesAt && weakeningAt > judgmentAt && scratchAt > weakeningAt && checkedAt > scratchAt, inst);
+    assert.ok(inst.startsWith("Project rules from AGENTS.md files") && rulesAt > 0 && judgmentAt > rulesAt && weakeningAt > judgmentAt && roleAt > weakeningAt && scratchAt > roleAt && checkedAt > scratchAt, inst);
   } finally {
     unregister();
     resetModelLoad();

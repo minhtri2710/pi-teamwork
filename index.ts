@@ -17,7 +17,7 @@ import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-h
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
-import { entryText, JUDGMENT, NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { entryText, JUDGMENT, NO_WEAKENING, orderWorkerInstructions, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
 import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -99,10 +99,12 @@ const afterSettle = (runtime: DurableRuntime) => { (runtime as DrivableRuntime).
 const delivery = processState("pi-teamwork.delivery", () => ({}) as { deliver?: (runtime: DurableRuntime) => void; flushUsage?: (runtime: DurableRuntime) => Promise<void> });
 const drive = (runtime: DrivableRuntime) => runtime.requestDrive?.() ?? Promise.resolve();
 
-/** A role's instructions followed by project AGENTS.md and static rules before dynamic details (role text leads for durable-runtime.test.ts). */
+/**
+ * A task's instructions: the project's AGENTS.md rules and the rules every worker of the workflow shares first, then its
+ * role's text; the caller appends the per-task details. Workers of one workflow then share the longest prompt-cache prefix.
+ */
 function withRules(instructions: string, cwd: string, extraStatic?: string) {
-  const rules = projectRulesBlock(cwd, getAgentDir());
-  return `${instructions}\n${rules ? `${rules}\n\n` : ""}${JUDGMENT}${extraStatic ? `\n\n${extraStatic}` : ""}`;
+  return orderWorkerInstructions({ rules: projectRulesBlock(cwd, getAgentDir()), shared: [JUDGMENT, extraStatic].filter(Boolean).join("\n\n"), specific: instructions });
 }
 /** Every entry of a conversation from `first` to `last`, in order. */
 async function runEntries(conversation: { entries: Conversation["entries"] }, first: number, last: number) {
