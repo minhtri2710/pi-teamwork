@@ -110,8 +110,7 @@ function workerSettings(pi: ExtensionAPI): ProjectSettings {
   const settings = pi.getSettings(), compaction = settings.compaction as (CompactionSettings & JsonValue) | undefined;
   return { ...(compaction ? { compaction } : {}), codemode: codemodeOf(settings as Parameters<typeof codemodeOf>[0]) };
 }
-/** Text whose lines a person reads: each line's control characters go, the line breaks stay. */
-const readable = (text: string) => text.split("\n").map((line) => replaceControlCharacters(line)).join("\n");
+
 const requirementCount = (project: Readonly<Project>) => `${project.brief.requirements.length} requirement${project.brief.requirements.length === 1 ? "" : "s"}`;
 /**
  * Approves a draft and starts its Project Orchestrator on the session's model, thinking level and worker settings, stored
@@ -173,7 +172,7 @@ export default function (pi: ExtensionAPI) {
         const progress = artifactPath(project, "progress.md"), total = project.milestones?.length ?? 0;
         for (const milestone of project.milestones ?? []) for (const event of milestoneEvents(project, milestone)) {
           if (s.busy || !isCurrent()) return;
-          pi.sendMessage({ customType: "pi-teamwork-project", content: readable(event.text), display: true }, { deliverAs: "followUp", triggerTurn: false });
+          pi.sendMessage({ customType: "pi-teamwork-project", content: plain(event.text), display: true }, { deliverAs: "followUp", triggerTurn: false });
           await runtime.harness.commit(async (tx) => {
             const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id);
             const stored = [...current?.gates ?? [], ...(current?.tournaments ?? []).flatMap((item) => item.rounds)].find((item) => item.workflow === event.round.workflow);
@@ -182,7 +181,7 @@ export default function (pi: ExtensionAPI) {
         }
         for (const milestone of project.milestones?.slice(0, -1).filter((item) => item.status === "done" && !item.notified) ?? []) {
           if (s.busy || !isCurrent()) return;
-          pi.sendMessage({ customType: "pi-teamwork-project", content: readable(`Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}) is done, ${project.milestones!.indexOf(milestone) + 1}/${total}. See ${progress}.`), display: true }, { deliverAs: "followUp", triggerTurn: false });
+          pi.sendMessage({ customType: "pi-teamwork-project", content: plain(`Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}) is done, ${project.milestones!.indexOf(milestone) + 1}/${total}. See ${progress}.`), display: true }, { deliverAs: "followUp", triggerTurn: false });
           await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
         }
         if ((project.status !== "done" && project.status !== "failed" && project.status !== "blocked") || project.notified) continue;
@@ -191,7 +190,7 @@ export default function (pi: ExtensionAPI) {
         const end = project.status === "done" ? `is done: all ${total} milestones are complete` : project.status === "failed" ? `failed: ${project.error ?? "no reason given"}` : `is blocked and waits for you: ${project.blocker?.reason ?? "no reason given"}. It needs: ${project.blocker?.needs ?? "not stated"}. Resume it with /teamwork resume ${project.name} [note], the note telling its orchestrator what you approved`;
         const ask = blocked ? `\n\nAsk the user now, with ask_user_question when you have it, otherwise in chat, whether they approve or prepare what it needs, and on which model it should go on. Once they decided, call teamwork_project_resume with name "${project.name}" and their decision as the note; if they decline, leave it blocked. Do not grant, download or work around it yourself.` : "";
         // A blocked project waits on the user, so its notice starts a turn in which the model asks them; an end needs nothing of them.
-        pi.sendMessage({ customType: "pi-teamwork-project", content: readable(`Teamwork project ${project.name} ${end}. See ${progress}.${ask}`), display: true }, { deliverAs: "followUp", triggerTurn: blocked });
+        pi.sendMessage({ customType: "pi-teamwork-project", content: plain(`Teamwork project ${project.name} ${end}. See ${progress}.${ask}`), display: true }, { deliverAs: "followUp", triggerTurn: blocked });
         await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
       }
     }).catch(() => {});
@@ -295,7 +294,7 @@ export default function (pi: ExtensionAPI) {
       const details = { name: brief.name, mode, requestPath };
       if (!ctx.hasUI) return { content: [{ type: "text", text: `Wrote ${requestPath} (integrity mode ${mode}). Project ${brief.name} is a draft: the user approves it with /teamwork approve ${brief.name}. Do not start implementation.` }], details: { ...details, status: "draft" } };
       // The selector's title is wrapped, not cut, so the whole request shows above the choice.
-      const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${readable(markdown)}`, ["Approve", "Revise"]);
+      const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${plain(markdown)}`, ["Approve", "Revise"]);
       if (choice === "Approve") {
         const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) });
         return { content: [{ type: "text", text: approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.` }], details: { ...details, status: approved.status } };
@@ -340,7 +339,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("Cancellation requested for active Durable workflows.", "info");
     } else if (input === "projects") {
       const projects = await hasDurableRuntime(ctx, "pi-teamwork") ? (await (await openRuntime(ctx)).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [] : [];
-      ctx.ui.notify(projects.length ? readable(projects.map((project) => `${project.name} · ${projectProgress(project)}${project.archived ? " · archived" : ""} · ${project.mode} · ${requirementCount(project)} · ${project.requestPath}`).join("\n")) : "No teamwork projects.", "info");
+      ctx.ui.notify(projects.length ? plain(projects.map((project) => `${project.name} · ${projectProgress(project)}${project.archived ? " · archived" : ""} · ${project.mode} · ${requirementCount(project)} · ${project.requestPath}`).join("\n")) : "No teamwork projects.", "info");
     } else if (/^approve(\s|$)/.test(input)) {
       const name = input.slice("approve".length).trim();
       if (!name) { ctx.ui.notify("Usage: /teamwork approve <name>", "warning"); return; }
