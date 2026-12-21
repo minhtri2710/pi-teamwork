@@ -6,7 +6,7 @@ import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-h
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { formatElapsed, preview, stopStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { callSummary } from "./workflow-utils.ts";
+import { callSummary, capOutput } from "./workflow-utils.ts";
 import { brief, checklist, MARK, rolesSummary, taskNames, type ChecklistKind } from "./workflow-state.ts";
 import { plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { currentWorkflow, projectHead, projectLine, projectLines, shownInFull, workflowKind } from "./project-view.ts";
@@ -159,12 +159,12 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   // An ended project other than the newest is one line; those lines come together after the projects shown in full.
   const full = recent.filter((project, index) => shownInFull(project, index === 0)), ended = recent.filter((project) => !full.includes(project));
   const projects = [...full.map((project) => plainDetail(projectLines(project, state!.workflows, now))), ...(ended.length ? [plainDetail([{ kind: "section", text: "Ended projects (/teamwork archive <name> hides one)" }, ...ended.map((project) => projectLine(project, now))])] : [])];
-  if (!state?.workflows.length) return projects.length ? projects.join("\n\n") : "No teamwork workflows.";
+  if (!state?.workflows.length) return capOutput(projects.length ? projects.join("\n\n") : "No teamwork workflows.", "head").text;
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
   const parked = parkedByConversation();
-  return [...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n");
+  return capOutput([...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n"), "head").text;
 }
 const PANE_WORKFLOWS = 10;
 const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, blocked: MARK.approval, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };

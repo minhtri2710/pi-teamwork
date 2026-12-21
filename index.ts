@@ -19,7 +19,7 @@ import { codemodeOf, workerCodemode } from "@minhtri2710/pi-durable-shared/worke
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { PEER_PREFIX, stringEnum } from "./workflow-utils.ts";
+import { capOutput, PEER_PREFIX, stringEnum } from "./workflow-utils.ts";
 import { createMessaging } from "./messaging.ts";
 import { brief } from "./workflow-state.ts";
 import { openTeamworkPane } from "./pane.ts";
@@ -253,13 +253,15 @@ export default function (pi: ExtensionAPI) {
         const entry = (await conversation.entries({ minEntryId: params.entryId as EntryId, maxEntryId: params.entryId as EntryId }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
         if (!entry) throw new Error(`Job ${job.id} has no entry ${params.entryId}`);
         const shown = { id: entry.id as number, kind: entry.kind, text: entryText(entry, { full: true }) };
-        return { content: [{ type: "text", text: plain(`#${shown.id} [${shown.kind}] ${shown.text}`) }], details: { jobId: job.id, entries: [shown] } };
+        return { content: [{ type: "text", text: capOutput(plain(`#${shown.id} [${shown.kind}] ${shown.text}`), "head").text }], details: { jobId: job.id, entries: [shown] } };
       }
       const page = await conversation.entries({ order: "descending", ...(params.beforeEntryId ? { maxEntryId: (params.beforeEntryId - 1) as EntryId } : {}) }, params.limit ?? 40, undefined, BACKGROUND_CONTEXT);
       const entries = [...page.items].reverse().map((entry) => ({ id: entry.id as number, kind: entry.kind, text: entryText(entry) })).filter((entry) => entry.text);
       // Worker text is untrusted and reaches the terminal through the tool result: no escape sequence of it may run there.
       const text = entries.map((entry) => plain(`#${entry.id} [${entry.kind}] ${entry.text}`)).join("\n");
-      return { content: [{ type: "text", text: `${text || "No transcript entries."}${page.next && page.items.length ? `\n(older entries: beforeEntryId=${page.items.at(-1)!.id})` : ""}` }], details: { jobId: job.id, entries } };
+      const footer = page.next && page.items.length ? `\n(older entries: beforeEntryId=${page.items.at(-1)!.id})` : "";
+      const capped = capOutput(text || "No transcript entries.", "tail").text;
+      return { content: [{ type: "text", text: `${capped}${footer}` }], details: { jobId: job.id, entries } };
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,

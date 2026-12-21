@@ -11,7 +11,7 @@ import { plain, preview } from "@minhtri2710/pi-durable-shared/status";
 import { JUDGMENT, NO_WEAKENING, orderWorkerInstructions, projectRulesBlock } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { builtInTools, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { builtInTools, capOutput, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, prunable } from "./workflow-state.ts";
 import { normalizeOwned, ownershipConflicts } from "./ownership.ts";
 import { snapshotTree, MAX_TASKS, type GateTag, type Project } from "./project-runner.ts";
@@ -99,10 +99,11 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
 }
 /** A report followed by what a stopped worker left uncommitted (see uncommittedWork), when there is any. */
 export const withDirty = (report: string, dirty: readonly string[]) => `${report}${dirty.length ? `\n\nUncommitted changes, possibly a stopped worker's partial work:\n${dirty.join("\n")}` : ""}`;
-/** A workflow's tasks as the report the model reads: each one's state, branch, gate warning and output. */
+/** A workflow's tasks as the report the model reads: each one's state, branch, gate warning and output, capped to Pi's output budget. */
 export function reportOf(workflow: Readonly<Workflow>) {
   const exchanged = workflow.messages?.length ? `\n\n${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"} exchanged.` : "";
-  return workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
+  const full = workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
+  return capOutput(full, "head").text;
 }
 /**
  * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
@@ -142,7 +143,7 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
   }
   const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
   const dirty = result.status === "done" ? [] : await uncommittedWork(result, signal);
-  return { content: [{ type: "text" as const, text: plain(withDirty(reportOf(result), dirty)) }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
+  return { content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
 }
 /** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
 export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: WorkflowEnv, params: WorkParams, gate?: GateTag) {
