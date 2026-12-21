@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, withFileMutationQueue, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
@@ -283,7 +283,7 @@ export default function (pi: ExtensionAPI) {
       refuse(await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT));
       const mode = integrityMode(brief.ruledOut), markdown = requestMarkdown(brief, mode), base = join(ctx.cwd, ".teamwork", brief.name), requestPath = join(base, "request.md");
       await mkdir(join(base, "scratch"), { recursive: true });
-      await writeFile(requestPath, markdown);
+      await withFileMutationQueue(requestPath, () => writeFile(requestPath, markdown));
       await excludeTeamwork(ctx.cwd);
       await runtime.harness.commit(async (tx) => {
         const state = await tx.doc(Workflows);
