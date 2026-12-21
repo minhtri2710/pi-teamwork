@@ -284,7 +284,7 @@ export default function (pi: ExtensionAPI) {
       const mode = integrityMode(brief.ruledOut), markdown = requestMarkdown(brief, mode), base = join(ctx.cwd, ".teamwork", brief.name), requestPath = join(base, "request.md");
       await mkdir(join(base, "scratch"), { recursive: true });
       await withFileMutationQueue(requestPath, () => writeFile(requestPath, markdown));
-      await excludeTeamwork(ctx.cwd);
+      await excludeTeamwork(ctx.cwd, signal);
       await runtime.harness.commit(async (tx) => {
         const state = await tx.doc(Workflows);
         refuse(state);

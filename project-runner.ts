@@ -303,7 +303,10 @@ Its artifacts are your only memory; an earlier orchestrator may have worked on i
 - ${artifactPath(project, "progress.md")}: what earlier milestones delivered, with their evidence.${delivers}`,
   ].join("\n\n");
 }
-const git = promisify(execFile);
+const execFileAsync = promisify(execFile);
+const SNAPSHOT_TIMEOUT_MS = 60_000;
+const git = (args: readonly string[], options?: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) =>
+  execFileAsync("git", args, { encoding: "utf8", timeout: SNAPSHOT_TIMEOUT_MS, ...options });
 /** The ref that keeps a submission's snapshot reachable, so gc keeps it while later rounds diff against it. */
 export const snapshotRef = (project: string, milestone: string, round: number) => `refs/teamwork/${project}/${milestone}-r${round}`;
 /**
@@ -311,16 +314,16 @@ export const snapshotRef = (project: string, milestone: string, round: number) =
  * reachable by `ref` when given. It stages into a throwaway copy of the index, so the user's index, worktree, HEAD and stash
  * stay as they were; only objects and `ref` are written. The error names why when `cwd` is not a git repository or git fails.
  */
-export async function snapshotTree(cwd: string, ref?: string): Promise<{ tree: string } | { error: string }> {
+export async function snapshotTree(cwd: string, ref?: string, signal?: AbortSignal): Promise<{ tree: string } | { error: string }> {
   const dir = await mkdtemp(join(tmpdir(), "teamwork-index-"));
   try {
     const index = join(dir, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
-    const real = (await git("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", "index"])).stdout.trim();
+    const real = (await git(["-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", "index"], { signal })).stdout.trim();
     // The copy keeps the index's file stats, so only changed files are hashed again; a repository that never staged anything has none.
     await copyFile(real, index).catch((error) => { if (error?.code !== "ENOENT") throw error; });
-    await git("git", ["-C", cwd, "add", "-A"], { env });
-    const tree = (await git("git", ["-C", cwd, "write-tree"], { env })).stdout.trim();
-    if (ref) await git("git", ["-C", cwd, "update-ref", ref, tree]);
+    await git(["-C", cwd, "add", "-A"], { env, signal });
+    const tree = (await git(["-C", cwd, "write-tree"], { env, signal })).stdout.trim();
+    if (ref) await git(["-C", cwd, "update-ref", ref, tree], { signal });
     return { tree };
   } catch (error: any) {
     const text = String(error?.stderr || error?.message || error).trim().split("\n")[0];

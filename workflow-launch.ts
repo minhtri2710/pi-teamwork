@@ -43,26 +43,26 @@ export const queueLine = (state: Readonly<WorkflowsState>) => {
 const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
 const named = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? `, … ${paths.length - 5} more` : ""}`;
 /** A snapshot tree of `cwd` to compare a workflow's end with, or none outside a git repository or when git fails. */
-export const launchBaseline = async (cwd: string) => { const taken = await snapshotTree(cwd); return "tree" in taken ? { baseline: taken.tree } : {}; };
+export const launchBaseline = async (cwd: string, signal?: AbortSignal) => { const taken = await snapshotTree(cwd, undefined, signal); return "tree" in taken ? { baseline: taken.tree } : {}; };
 /**
  * What a workflow that did not finish left uncommitted, so a stopped worker's partial work is not lost: in its directory,
  * each file that changed since its launch snapshot (a file dirty before it started counts only if it changed again); in
  * each of its tasks' own worktrees, made clean at launch, every uncommitted file.
  */
-export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }): Promise<string[]> {
+export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }, signal?: AbortSignal): Promise<string[]> {
   const main = async () => {
     if (!workflow.baseline) {
-      const dirty = (await run("git", ["-C", workflow.cwd, "status", "--porcelain"]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+      const dirty = (await run("git", ["-C", workflow.cwd, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
       return dirty ? `${workflow.cwd}: ${files(dirty)} uncommitted (no launch snapshot, so changes made before the workflow may be among them)` : undefined;
     }
-    const now = await snapshotTree(workflow.cwd);
+    const now = await snapshotTree(workflow.cwd, undefined, signal);
     if ("error" in now) return `${workflow.cwd}: uncommitted changes not checked: ${now.error}`;
-    const changed = (await run("git", ["-C", workflow.cwd, "diff", "--name-only", "--no-renames", workflow.baseline, now.tree]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean);
+    const changed = (await run("git", ["-C", workflow.cwd, "diff", "--name-only", "--no-renames", workflow.baseline, now.tree], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean);
     return changed.length ? `${workflow.cwd}: ${files(changed.length)} changed since the workflow started, uncommitted: ${named(changed)}` : undefined;
   };
   const trees = [...new Set(workflow.tasks.flatMap((task) => task.branch && task.cwd ? [task.cwd] : []))];
   const lines = await Promise.all([main(), ...trees.map(async (path) => {
-    const dirty = (await run("git", ["-C", path, "status", "--porcelain"]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+    const dirty = (await run("git", ["-C", path, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
     return dirty ? `${path}: ${files(dirty)} uncommitted in the task's worktree` : undefined;
   })]);
   return lines.filter((line) => line !== undefined);
@@ -141,7 +141,7 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
     return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
   }
   const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
-  const dirty = result.status === "done" ? [] : await uncommittedWork(result);
+  const dirty = result.status === "done" ? [] : await uncommittedWork(result, signal);
   return { content: [{ type: "text" as const, text: plain(withDirty(reportOf(result), dirty)) }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
 }
 /** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
