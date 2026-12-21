@@ -252,10 +252,14 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
 }
 /** Sessions that ended (not a reload): a runtime open that was connecting the worker MCP servers meanwhile must not bring theirs back. */
 export const ended = processState("pi-teamwork.ended", () => new Set<string>());
-export const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+export const GIT_TIMEOUT_MS = 30_000;
+/** Runs a short subprocess with a default timeout and optional abort signal. */
+export const run = (file: string, args: readonly string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number }) =>
+  execFileAsync(file, args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, ...options });
 /** Hides .teamwork/ from git through the repository's own exclude file, never a tracked .gitignore; nothing outside a repository. */
-export async function excludeTeamwork(cwd: string) {
-  const out = await run("git", ["-C", cwd, "rev-parse", "--git-path", "info/exclude"]).catch(() => undefined);
+export async function excludeTeamwork(cwd: string, signal?: AbortSignal) {
+  const out = await run("git", ["-C", cwd, "rev-parse", "--git-path", "info/exclude"], { signal }).catch(() => undefined);
   if (!out?.stdout.trim()) return;
   const path = resolve(cwd, out.stdout.trim()), text = await readFile(path, "utf8").catch(() => "");
   if (text.split("\n").some((line) => line.trim() === ".teamwork/")) return;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantText, callSummary, chainContext, gateNotes, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { assistantText, callSummary, capOutput, chainContext, gateNotes, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { reportOf } from "./workflow-launch.ts";
 import { activeTaskSlots, cancelWorkflow, checklist, rolesSummary, taskNames, nextPendingTask, prunable, settleWorkflowTask, brief } from "./workflow-state.ts";
 
 test("a workflow with a task still running is never prunable, whatever its status", () => {
@@ -208,4 +209,31 @@ test("a task that failed to start fails straight from pending, and a cancelling 
   const running = { mode: "parallel" as const, status: "running" as const, tasks: [{ status: "running" as const }, { status: "pending" as const }] };
   assert.equal(cancelWorkflow(running), true);
   assert.equal(running.status, "cancelling", "a running task keeps the cancel open");
+});
+
+test("capOutput caps long outputs by lines or bytes and preserves single oversized lines", () => {
+  assert.deepEqual(capOutput("short"), { text: "short", truncated: false });
+  const manyLines = Array.from({ length: 2100 }, (_, i) => `line-${i}`).join("\n");
+  const head = capOutput(manyLines, "head");
+  assert.equal(head.truncated, true);
+  assert.ok(head.text.startsWith("line-0\n"));
+  assert.match(head.text, /\[Output truncated:/);
+  const tail = capOutput(manyLines, "tail");
+  assert.equal(tail.truncated, true);
+  assert.ok(tail.text.includes("line-2099"));
+  assert.match(tail.text, /\[Output truncated:/);
+  const oneHugeLine = "x".repeat(60_000);
+  const single = capOutput(oneHugeLine, "head");
+  assert.equal(single.truncated, true);
+  assert.ok(single.text.startsWith("xxxx"));
+  assert.match(single.text, /\[Output truncated:/);
+});
+
+test("reportOf caps oversized workflow task output to Pi's output budget", () => {
+  const report = reportOf({
+    id: "w1", mode: "single", cwd: "/", status: "done",
+    tasks: [{ role: "worker", task: "t", instructions: "i", tools: ["read"], provider: "p", modelId: "m", thinkingLevel: "off", status: "done", output: "a".repeat(80_000) }],
+  });
+  assert.ok(Buffer.byteLength(report, "utf8") < 55_000);
+  assert.match(report, /\[Output truncated:/);
 });

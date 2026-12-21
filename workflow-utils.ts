@@ -1,4 +1,22 @@
+import { Type } from "typebox";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead, truncateTail } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
+
+/** TypeBox-typed wrapper around pi-ai's `StringEnum` (`{ type: "string", enum: [...] }`) for provider-portable schemas. */
+export const stringEnum = <const T extends readonly string[]>(values: T, options?: { description?: string; default?: T[number] }) =>
+  Type.Unsafe<T[number]>(StringEnum(values, options));
+
+/** Caps tool text output to Pi's default 2000-line / 50KB limit, appending a truncation notice when cut. */
+export function capOutput(text: string, mode: "head" | "tail" = "head", options?: { maxLines?: number; maxBytes?: number }): { text: string; truncated: boolean } {
+  const maxLines = options?.maxLines ?? DEFAULT_MAX_LINES, maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
+  const result = mode === "tail" ? truncateTail(text, { maxLines, maxBytes }) : truncateHead(text, { maxLines, maxBytes });
+  if (!result.truncated) return { text: result.content, truncated: false };
+  // truncateHead returns empty content when a single first line exceeds maxBytes; fall back to a UTF-8 byte-bounded slice.
+  const body = result.firstLineExceedsLimit ? Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8") : result.content;
+  const shown = result.firstLineExceedsLimit ? formatSize(Buffer.byteLength(body, "utf8")) : `${result.outputLines} of ${result.totalLines} lines (${formatSize(result.outputBytes)} of ${formatSize(result.totalBytes)})`;
+  return { text: `${body}\n\n[Output truncated: ${shown}]`, truncated: true };
+}
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { offeredWorkerTool } from "@minhtri2710/pi-durable-shared/worker-tools";

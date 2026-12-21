@@ -250,7 +250,7 @@ test("the checklist follows a fresh session with no status bar entry, and reopen
   type Widget = { render(width: number): string[]; dispose(): void };
   const widgets: (((tui: unknown, theme: unknown) => Widget) | undefined)[] = [];
   const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => `**${text}**` };
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), mode: "tui", hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
   await commands.teamwork.handler("status", ctx);
   assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false, "/teamwork status does not open an empty database");
   await tools.teamwork_define_role.execute("id", { name: "r-status", instructions: "i" }, undefined, undefined, ctx);
@@ -274,6 +274,28 @@ test("the checklist follows a fresh session with no status bar entry, and reopen
   for (let i = 0; i < 100 && widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(widgets.at(-1), undefined, "the checklist hides once no workflow runs");
   assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("in rpc mode the checklist passes string arrays to setWidget and clears cleanly", async () => {
+  const { Workflows } = await import("./workflow-doc.ts"); const { default: teamwork } = await import("./index.ts"); const { stateForSession } = await import("./workflow-view.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const widgets: (string[] | undefined)[] = [];
+  const sid = `memory-${crypto.randomUUID()}`;
+  const ctx = { ...context(sid), mode: "rpc", hasUI: true, ui: { notify: () => {}, setStatus: () => {}, setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
+  await tools.teamwork_define_role.execute("id", { name: "r-rpc", instructions: "i" }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "explorer", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && !widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(Array.isArray(widgets.at(-1)), "rpc mode passes string[] instead of a component factory");
+  assert.deepEqual(widgets.at(-1), ["● w1 · single · 0/1 done · /teamwork", "  ● explorer  t"]);
+  assert.equal(stateForSession(sid).widgetShown, true);
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows[0].status = "done"; state.workflows[0].tasks[0].status = "done"; state.jobs[0].status = "done"; }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && widgets.at(-1) !== undefined; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(widgets.at(-1), undefined, "rpc mode clears the checklist when no workflow runs");
+  assert.equal(stateForSession(sid).widgetShown, false);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
@@ -400,7 +422,7 @@ test("a failed session start shows in the checklist, and a later successful open
   teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
   const status: (string | undefined)[] = [], shown: any[] = [], cleared: unknown[] = [];
   const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text };
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), mode: "tui", hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   // The start fails after its status watcher rendered, so the message is the last word.
   const snapshot = runtime.harness.snapshot.bind(runtime.harness) as any;
@@ -955,21 +977,21 @@ test("a worker of a parallel workflow messages a running peer; an unknown peer, 
 });
 
 /** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` and `editor` as the UI answers them (no UI when `select` is omitted). */
-async function projectSession(select?: (title: string, options: string[]) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
+async function projectSession(select?: (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const repo = await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
   execFileSync("git", ["init", "-q", repo]);
-  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [];
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [], selectOpts: ({ signal?: AbortSignal; blockedKind?: string } | undefined)[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
-  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
+  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => { titles.push(title); selectOpts.push(opts); return await select!(title, options, opts); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
-  const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
+  const propose = (over: object = {}, signal?: AbortSignal) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, signal, undefined, ctx);
   const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
   const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
-  return { repo, tools, commands, sent, notes, titles, ctx, propose, projects, close };
+  return { repo, tools, commands, sent, notes, titles, selectOpts, ctx, propose, projects, close };
 }
 
 test("propose writes request.md and a scratch directory, and excludes .teamwork/ from git once across two proposals", async () => {
@@ -1031,6 +1053,21 @@ test("with UI the request is shown for approval: Approve approves it, a cancelle
     const title = session.titles.at(-1)!;
     assert.match(title, /^Approve teamwork project sum-cli\?\n/);
     assert.match(title, /^\| R2 \| rejects non-integers with exit 2 \| tests \| node --test \|$/m, "the whole request, line by line");
+    assert.equal(session.selectOpts.at(-1)?.blockedKind, "permission");
+  } finally { await session.close(); }
+});
+
+test("teamwork_project forwards signal and blockedKind: permission to approval select", async () => {
+  const controller = new AbortController();
+  const session = await projectSession(async (_title, _options, opts) => {
+    assert.equal(opts?.signal, controller.signal);
+    assert.equal(opts?.blockedKind, "permission");
+    return undefined;
+  });
+  try {
+    await session.propose({}, controller.signal);
+    controller.abort();
+    await assert.rejects(session.propose({}, controller.signal));
   } finally { await session.close(); }
 });
 

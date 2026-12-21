@@ -6,7 +6,7 @@ import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-h
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { formatElapsed, preview, stopStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { callSummary } from "./workflow-utils.ts";
+import { callSummary, capOutput } from "./workflow-utils.ts";
 import { brief, checklist, MARK, rolesSummary, taskNames, type ChecklistKind } from "./workflow-state.ts";
 import { plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
 import { currentWorkflow, projectHead, projectLine, projectLines, shownInFull, workflowKind } from "./project-view.ts";
@@ -36,6 +36,7 @@ export const stateForSession = (sessionId: string): SessionUiState => {
 };
 const STATUS = { status: "pi-teamwork", widget: "pi-teamwork-steps" };
 type Ui = ExtensionContext["ui"];
+type Mode = ExtensionContext["mode"];
 // trackStatus clears STATUS.widget on every render that returns no lines, so the checklist has a widget of its own.
 const WIDGET_KEY = "pi-teamwork-checklist";
 /** The checklist's lines, painted by kind: a worker's text is data, so its control characters go before any colour. */
@@ -50,10 +51,19 @@ function checklistLines(state: Readonly<WorkflowsState> | undefined, now: number
   const projects = (state.projects ?? []).filter((project) => project.status === "running").map((project) => ({ name: project.name, head: projectHead(project, state.workflows) }));
   return checklist(state.workflows, { now, paint: (kind, text) => paint(kind, replaceControlCharacters(text)), approval: command, projects });
 }
-/** Installs, redraws or removes the checklist above the editor: it shows while a project or a workflow runs, and for a failed session start. */
-export function syncWidget(s: SessionUiState, ui: Ui) {
+/** Installs, redraws or removes the checklist above the editor: it shows while a project or a workflow runs, and for a failed session start. Passes a component factory only in TUI mode; RPC and non-TUI modes receive plain string arrays. */
+export function syncWidget(s: SessionUiState, ui: Ui, mode: Mode) {
   const active = s.state?.workflows.some((workflow) => workflow.status === "running" || workflow.status === "cancelling") === true || s.state?.projects?.some((project) => project.status === "running") === true;
   if (!active && !s.startError) { if (s.widgetShown) { s.widgetShown = false; s.widget = undefined; ui.setWidget(WIDGET_KEY, undefined); } return; }
+  if (mode !== "tui") {
+    s.widgetShown = true;
+    s.widget = undefined;
+    const error = s.startError ? [replaceControlCharacters(`pi-teamwork: ${s.startError}`)] : [];
+    const lines = [...error, ...checklistLines(s.state, Date.now(), (_kind, text) => text)];
+    ui.setWidget(WIDGET_KEY, lines.length ? lines : undefined, { placement: "aboveEditor" });
+    if (!lines.length) s.widgetShown = false;
+    return;
+  }
   if (s.widgetShown) { s.widget?.sync(); return; }
   s.widgetShown = true;
   ui.setWidget(WIDGET_KEY, (tui, theme) => {
@@ -90,13 +100,13 @@ export function stopStatusOf(sessionId: string, ui?: Ui) {
   ui?.setWidget(WIDGET_KEY, undefined);
 }
 /** Redraws on every workflow or parked-call change. The status bar has no entry: the checklist above the editor says it all. */
-export const statusView = (s: SessionUiState, ui: Ui) => ({
+export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
   ...STATUS,
   doc: Workflows,
   onChange: (redraw: () => void) => onParkedChange(redraw),
   render(state: Readonly<WorkflowsState>) {
     s.state = state;
-    syncWidget(s, ui);
+    syncWidget(s, ui, mode);
     return { status: undefined, lines: [] };
   },
 });
@@ -149,12 +159,12 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   // An ended project other than the newest is one line; those lines come together after the projects shown in full.
   const full = recent.filter((project, index) => shownInFull(project, index === 0)), ended = recent.filter((project) => !full.includes(project));
   const projects = [...full.map((project) => plainDetail(projectLines(project, state!.workflows, now))), ...(ended.length ? [plainDetail([{ kind: "section", text: "Ended projects (/teamwork archive <name> hides one)" }, ...ended.map((project) => projectLine(project, now))])] : [])];
-  if (!state?.workflows.length) return projects.length ? projects.join("\n\n") : "No teamwork workflows.";
+  if (!state?.workflows.length) return capOutput(projects.length ? projects.join("\n\n") : "No teamwork workflows.", "head").text;
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
   const parked = parkedByConversation();
-  return [...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n");
+  return capOutput([...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n"), "head").text;
 }
 const PANE_WORKFLOWS = 10;
 const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, blocked: MARK.approval, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };

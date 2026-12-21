@@ -11,7 +11,7 @@ import { plain, preview } from "@minhtri2710/pi-durable-shared/status";
 import { JUDGMENT, NO_WEAKENING, orderWorkerInstructions, projectRulesBlock } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { builtInTools, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
+import { builtInTools, capOutput, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, prunable } from "./workflow-state.ts";
 import { normalizeOwned, ownershipConflicts } from "./ownership.ts";
 import { snapshotTree, MAX_TASKS, type GateTag, type Project } from "./project-runner.ts";
@@ -43,26 +43,26 @@ export const queueLine = (state: Readonly<WorkflowsState>) => {
 const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
 const named = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? `, … ${paths.length - 5} more` : ""}`;
 /** A snapshot tree of `cwd` to compare a workflow's end with, or none outside a git repository or when git fails. */
-export const launchBaseline = async (cwd: string) => { const taken = await snapshotTree(cwd); return "tree" in taken ? { baseline: taken.tree } : {}; };
+export const launchBaseline = async (cwd: string, signal?: AbortSignal) => { const taken = await snapshotTree(cwd, undefined, signal); return "tree" in taken ? { baseline: taken.tree } : {}; };
 /**
  * What a workflow that did not finish left uncommitted, so a stopped worker's partial work is not lost: in its directory,
  * each file that changed since its launch snapshot (a file dirty before it started counts only if it changed again); in
  * each of its tasks' own worktrees, made clean at launch, every uncommitted file.
  */
-export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }): Promise<string[]> {
+export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }, signal?: AbortSignal): Promise<string[]> {
   const main = async () => {
     if (!workflow.baseline) {
-      const dirty = (await run("git", ["-C", workflow.cwd, "status", "--porcelain"]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+      const dirty = (await run("git", ["-C", workflow.cwd, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
       return dirty ? `${workflow.cwd}: ${files(dirty)} uncommitted (no launch snapshot, so changes made before the workflow may be among them)` : undefined;
     }
-    const now = await snapshotTree(workflow.cwd);
+    const now = await snapshotTree(workflow.cwd, undefined, signal);
     if ("error" in now) return `${workflow.cwd}: uncommitted changes not checked: ${now.error}`;
-    const changed = (await run("git", ["-C", workflow.cwd, "diff", "--name-only", "--no-renames", workflow.baseline, now.tree]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean);
+    const changed = (await run("git", ["-C", workflow.cwd, "diff", "--name-only", "--no-renames", workflow.baseline, now.tree], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean);
     return changed.length ? `${workflow.cwd}: ${files(changed.length)} changed since the workflow started, uncommitted: ${named(changed)}` : undefined;
   };
   const trees = [...new Set(workflow.tasks.flatMap((task) => task.branch && task.cwd ? [task.cwd] : []))];
   const lines = await Promise.all([main(), ...trees.map(async (path) => {
-    const dirty = (await run("git", ["-C", path, "status", "--porcelain"]).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+    const dirty = (await run("git", ["-C", path, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
     return dirty ? `${path}: ${files(dirty)} uncommitted in the task's worktree` : undefined;
   })]);
   return lines.filter((line) => line !== undefined);
@@ -99,10 +99,11 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
 }
 /** A report followed by what a stopped worker left uncommitted (see uncommittedWork), when there is any. */
 export const withDirty = (report: string, dirty: readonly string[]) => `${report}${dirty.length ? `\n\nUncommitted changes, possibly a stopped worker's partial work:\n${dirty.join("\n")}` : ""}`;
-/** A workflow's tasks as the report the model reads: each one's state, branch, gate warning and output. */
+/** A workflow's tasks as the report the model reads: each one's state, branch, gate warning and output, capped to Pi's output budget. */
 export function reportOf(workflow: Readonly<Workflow>) {
   const exchanged = workflow.messages?.length ? `\n\n${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"} exchanged.` : "";
-  return workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
+  const full = workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
+  return capOutput(full, "head").text;
 }
 /**
  * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
@@ -138,11 +139,29 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
   if (workflow.async) {
     // The update names the workflow, as a waiting call's do.
     onUpdate?.({ content: [{ type: "text", text: `Teamwork ${workflow.id}: started` }], details: workflow });
-    return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
+    const structured = { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true };
+    return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: structured, structuredContent: structured };
   }
   const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
-  const dirty = result.status === "done" ? [] : await uncommittedWork(result);
-  return { content: [{ type: "text" as const, text: plain(withDirty(reportOf(result), dirty)) }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
+  const dirty = result.status === "done" ? [] : await uncommittedWork(result, signal);
+  const structured = {
+    mode: result.mode,
+    workflowId: result.id,
+    status: result.status,
+    ...(result.error ? { error: result.error } : {}),
+    tasks: result.tasks.map((task) => ({
+      role: task.role,
+      status: task.status,
+      ...(task.jobId ? { jobId: task.jobId } : {}),
+      ...(task.output !== undefined ? { output: plain(task.output) } : {}),
+      ...(task.error ? { error: plain(task.error) } : {}),
+      ...(task.gateNote ? { gateNote: plain(task.gateNote) } : {}),
+      ...(task.branch ? { branch: task.branch } : {}),
+      ...(task.cwd ? { cwd: task.cwd } : {}),
+    })),
+    ...(dirty.length ? { uncommitted: dirty } : {}),
+  };
+  return { content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty }, structuredContent: structured };
 }
 /** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
 export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: WorkflowEnv, params: WorkParams, gate?: GateTag) {

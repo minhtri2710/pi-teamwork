@@ -63,7 +63,10 @@ export const mayWrite = (path: string, owned: readonly string[], scratch: string
 /** True when the real path `real` is inside one of `parents`, each resolved to its real path. */
 const inside = (real: string, parents: readonly string[]) => parents.some((parent) => within(real, realPath(parent)));
 
-const git = promisify(execFile);
+const execFileAsync = promisify(execFile);
+const OWNERSHIP_GIT_TIMEOUT_MS = 30_000;
+const git = (args: readonly string[], options?: { maxBuffer?: number; signal?: AbortSignal }) =>
+  execFileAsync("git", args, { encoding: "utf8", timeout: OWNERSHIP_GIT_TIMEOUT_MS, ...options });
 /** A path's content as a short hash: a file's bytes, a link's target, `d` for a directory (a submodule), `-` when gone. */
 async function contentHash(path: string): Promise<string> {
   try {
@@ -83,10 +86,10 @@ export function porcelainPaths(stdout: string): string[] {
   return paths;
 }
 /** The paths `git status` lists in `cwd`'s work tree, absolute and real, each with its content hash; undefined outside a git work tree. */
-export async function dirtySet(cwd: string): Promise<Record<string, string> | undefined> {
+export async function dirtySet(cwd: string, signal?: AbortSignal): Promise<Record<string, string> | undefined> {
   let top: string;
-  try { top = realPath((await git("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8" })).stdout.trim()); } catch { return undefined; }
-  const { stdout } = await git("git", ["--no-optional-locks", "-C", top, "status", "--porcelain", "-uall", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  try { top = realPath((await git(["-C", cwd, "rev-parse", "--show-toplevel"], { signal })).stdout.trim()); } catch { return undefined; }
+  const { stdout } = await git(["--no-optional-locks", "-C", top, "status", "--porcelain", "-uall", "-z"], { maxBuffer: 64 * 1024 * 1024, signal });
   const paths = porcelainPaths(stdout);
   const set: Record<string, string> = {};
   await Promise.all(paths.map(async (path) => { set[join(top, path)] = await contentHash(join(top, path)); }));
@@ -144,7 +147,7 @@ export function createOwnershipExtension(): Extension {
         if (!config?.owns || !config.cwd || !config.scratch) return undefined;
         if (checked(call)) {
           // The first snapshot wins, so a call that parks or restarts compares with the state before it first ran.
-          const before = await dirtySet(config.cwd);
+          const before = await dirtySet(config.cwd, context.abortSignal);
           if (before) await api.memo(BEFORE, before, context);
           return undefined;
         }
@@ -159,7 +162,7 @@ export function createOwnershipExtension(): Extension {
         const before = await api.memo<Record<string, string>>(BEFORE, context);
         const config = await api.snapshot(Ownership, api.conversationId, context);
         if (!before || !config?.owns || !config.cwd || !config.scratch) return undefined;
-        const after = await dirtySet(config.cwd);
+        const after = await dirtySet(config.cwd, context.abortSignal);
         if (!after) return undefined;
         // A peer's owned paths are its own writes, made meanwhile in the shared directory: not this task's.
         const allowed = [...config.owns.map((owned) => resolve(config.cwd!, owned)), ...(config.peers ?? [])];
