@@ -36,6 +36,7 @@ export const stateForSession = (sessionId: string): SessionUiState => {
 };
 const STATUS = { status: "pi-teamwork", widget: "pi-teamwork-steps" };
 type Ui = ExtensionContext["ui"];
+type Mode = ExtensionContext["mode"];
 // trackStatus clears STATUS.widget on every render that returns no lines, so the checklist has a widget of its own.
 const WIDGET_KEY = "pi-teamwork-checklist";
 /** The checklist's lines, painted by kind: a worker's text is data, so its control characters go before any colour. */
@@ -50,10 +51,19 @@ function checklistLines(state: Readonly<WorkflowsState> | undefined, now: number
   const projects = (state.projects ?? []).filter((project) => project.status === "running").map((project) => ({ name: project.name, head: projectHead(project, state.workflows) }));
   return checklist(state.workflows, { now, paint: (kind, text) => paint(kind, replaceControlCharacters(text)), approval: command, projects });
 }
-/** Installs, redraws or removes the checklist above the editor: it shows while a project or a workflow runs, and for a failed session start. */
-export function syncWidget(s: SessionUiState, ui: Ui) {
+/** Installs, redraws or removes the checklist above the editor: it shows while a project or a workflow runs, and for a failed session start. Passes a component factory only in TUI mode; RPC and non-TUI modes receive plain string arrays. */
+export function syncWidget(s: SessionUiState, ui: Ui, mode: Mode) {
   const active = s.state?.workflows.some((workflow) => workflow.status === "running" || workflow.status === "cancelling") === true || s.state?.projects?.some((project) => project.status === "running") === true;
   if (!active && !s.startError) { if (s.widgetShown) { s.widgetShown = false; s.widget = undefined; ui.setWidget(WIDGET_KEY, undefined); } return; }
+  if (mode !== "tui") {
+    s.widgetShown = true;
+    s.widget = undefined;
+    const error = s.startError ? [replaceControlCharacters(`pi-teamwork: ${s.startError}`)] : [];
+    const lines = [...error, ...checklistLines(s.state, Date.now(), (_kind, text) => text)];
+    ui.setWidget(WIDGET_KEY, lines.length ? lines : undefined, { placement: "aboveEditor" });
+    if (!lines.length) s.widgetShown = false;
+    return;
+  }
   if (s.widgetShown) { s.widget?.sync(); return; }
   s.widgetShown = true;
   ui.setWidget(WIDGET_KEY, (tui, theme) => {
@@ -90,13 +100,13 @@ export function stopStatusOf(sessionId: string, ui?: Ui) {
   ui?.setWidget(WIDGET_KEY, undefined);
 }
 /** Redraws on every workflow or parked-call change. The status bar has no entry: the checklist above the editor says it all. */
-export const statusView = (s: SessionUiState, ui: Ui) => ({
+export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
   ...STATUS,
   doc: Workflows,
   onChange: (redraw: () => void) => onParkedChange(redraw),
   render(state: Readonly<WorkflowsState>) {
     s.state = state;
-    syncWidget(s, ui);
+    syncWidget(s, ui, mode);
     return { status: undefined, lines: [] };
   },
 });

@@ -250,7 +250,7 @@ test("the checklist follows a fresh session with no status bar entry, and reopen
   type Widget = { render(width: number): string[]; dispose(): void };
   const widgets: (((tui: unknown, theme: unknown) => Widget) | undefined)[] = [];
   const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => `**${text}**` };
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), mode: "tui", hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
   await commands.teamwork.handler("status", ctx);
   assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false, "/teamwork status does not open an empty database");
   await tools.teamwork_define_role.execute("id", { name: "r-status", instructions: "i" }, undefined, undefined, ctx);
@@ -274,6 +274,28 @@ test("the checklist follows a fresh session with no status bar entry, and reopen
   for (let i = 0; i < 100 && widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(widgets.at(-1), undefined, "the checklist hides once no workflow runs");
   assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("in rpc mode the checklist passes string arrays to setWidget and clears cleanly", async () => {
+  const { Workflows } = await import("./workflow-doc.ts"); const { default: teamwork } = await import("./index.ts"); const { stateForSession } = await import("./workflow-view.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const widgets: (string[] | undefined)[] = [];
+  const sid = `memory-${crypto.randomUUID()}`;
+  const ctx = { ...context(sid), mode: "rpc", hasUI: true, ui: { notify: () => {}, setStatus: () => {}, setWidget: (key: string, widget?: any) => { if (key === "pi-teamwork-checklist") widgets.push(widget); } } };
+  await tools.teamwork_define_role.execute("id", { name: "r-rpc", instructions: "i" }, undefined, undefined, ctx);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "explorer", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows.push(workflow); state.jobs.push({ workflowId: "w1", taskIndex: 0, conversationId: 1, submissionId: 1, status: "running" } as any); }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && !widgets.at(-1); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(Array.isArray(widgets.at(-1)), "rpc mode passes string[] instead of a component factory");
+  assert.deepEqual(widgets.at(-1), ["● w1 · single · 0/1 done · /teamwork", "  ● explorer  t"]);
+  assert.equal(stateForSession(sid).widgetShown, true);
+  await runtime.harness.commit(async (tx) => { const state = await tx.doc(Workflows); state.workflows[0].status = "done"; state.workflows[0].tasks[0].status = "done"; state.jobs[0].status = "done"; }, BACKGROUND_CONTEXT);
+  for (let i = 0; i < 100 && widgets.at(-1) !== undefined; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(widgets.at(-1), undefined, "rpc mode clears the checklist when no workflow runs");
+  assert.equal(stateForSession(sid).widgetShown, false);
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
@@ -400,7 +422,7 @@ test("a failed session start shows in the checklist, and a later successful open
   teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
   const status: (string | undefined)[] = [], shown: any[] = [], cleared: unknown[] = [];
   const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text };
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), mode: "tui", hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   // The start fails after its status watcher rendered, so the message is the last word.
   const snapshot = runtime.harness.snapshot.bind(runtime.harness) as any;

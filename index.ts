@@ -89,7 +89,7 @@ async function openRuntime(ctx: ExtensionContext) {
   runtime.flushUsage = flushUsage ? () => flushUsage(runtime) : undefined;
   // A later open that succeeds clears the failed start's message; the watcher, started anew, renders the real status.
   if (s.startError) { s.startError = undefined; stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); }
-  if (ctx.hasUI) void trackStatus(s, ctx.ui, runtime, statusView(s, ctx.ui)).catch(() => {});
+  if (ctx.hasUI) void trackStatus(s, ctx.ui, runtime, statusView(s, ctx.ui, ctx.mode)).catch(() => {});
   return runtime;
 }
 async function resumeJobs(ctx: ExtensionContext) {
@@ -392,7 +392,7 @@ export default function (pi: ExtensionAPI) {
       const s = stateForSession(sid);
       s.startError = error instanceof Error ? error.message : String(error);
       stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined);
-      if (ctx.hasUI) syncWidget(s, ctx.ui);
+      if (ctx.hasUI) syncWidget(s, ctx.ui, ctx.mode);
     });
   });
   pi.on("session_shutdown", async (event, ctx) => {
