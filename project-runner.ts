@@ -13,14 +13,14 @@ import { promisify } from "node:util";
 import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri2710/pi-durable-shared/worker-prompts";
-import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
-import type { Workflows as WorkflowsToken, WorkflowsState } from "./index.ts";
+import type { Workflows as WorkflowsToken, WorkflowsState } from "./workflow-doc.ts";
 
 export const ThinkingSchema = Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
 export const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });

@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationIdle, defineExtension, defineTool, type ConversationId, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { peerLine, peerNames } from "./workflow-utils.ts";
-import type { PeerMessage, Workflows } from "./index.ts";
+import type { PeerMessage, Workflows } from "./workflow-doc.ts";
 
 type WorkflowsDoc = typeof Workflows;
 

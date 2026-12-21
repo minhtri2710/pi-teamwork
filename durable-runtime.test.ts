@@ -30,7 +30,7 @@ function context(sessionId: string) {
 }
 
 test("waitForWorkflow resolves on the committed change, and stops on abort", async () => {
-  const { Workflows, waitForWorkflow } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts"); const { waitForWorkflow } = await import("./workflow-launch.ts");
   const ctx = context(`memory-${crypto.randomUUID()}`);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
   const workflow = { id: "w1", mode: "single", cwd: "/", tasks: [{ role: "explorer", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "running" }], status: "running" } as any;
@@ -69,7 +69,7 @@ test("review and testCommand work without pi-guards, and reviewModel and reviewT
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 test("cancel aborts every job at once, so a long tool call holds no other worker's abort", async () => {
-  const { Workflows, cancelWorkflows } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts"); const { cancelWorkflows } = await import("./workflow-drive.ts");
   const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   const { Type } = await import("typebox");
@@ -115,7 +115,7 @@ test("status names a parked approval and the files a stopped worker changed, not
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { describeWorkflow, groupParked } = await import("./index.ts");
+  const { describeWorkflow } = await import("./workflow-view.ts"); const { groupParked } = await import("./workflow-launch.ts");
   const { plainDetail } = await import("./pane.ts");
   const { snapshotTree } = await import("./project-runner.ts");
   const repo = await mkdtemp(join(tmpdir(), "teamwork-"));
@@ -156,7 +156,7 @@ test("status names a parked approval and the files a stopped worker changed, not
 });
 
 test("a running task's detail says when its worker last wrote and what its last call did, in words rather than JSON", async () => {
-  const { Workflows, describeWorkflow, workflowStatus } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts"); const { describeWorkflow, workflowStatus } = await import("./workflow-view.ts");
   const { plainDetail } = await import("./pane.ts");
   const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
@@ -243,7 +243,7 @@ test("a close started while the runtime opens wins: the opener is refused, never
 });
 
 test("the checklist follows a fresh session with no status bar entry, and reopening its runtime publishes no new registry", async () => {
-  const { Workflows, default: teamwork } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts"); const { default: teamwork } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, status: (string | undefined)[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: () => {}, getSettings: () => ({}) } as any);
   // The checklist is a component factory with a key of its own, so it paints by theme and cuts its lines to the screen width.
@@ -278,7 +278,7 @@ test("the checklist follows a fresh session with no status bar entry, and reopen
 });
 
 test("a job whose worker records are gone frees its slot, so a queued task starts", async () => {
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
   const on: Record<string, Function> = {};
   teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
@@ -316,7 +316,7 @@ test("a custom role may not take a built-in role's name", async () => {
 });
 
 test("a task cancelled while its worker conversation is created leaves no conversation behind", async () => {
-  const { default: teamwork, Workflows, cancelWorkflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts"); const { cancelWorkflows } = await import("./workflow-drive.ts");
   const on: Record<string, Function> = {};
   teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
@@ -342,7 +342,7 @@ test("a task cancelled while its worker conversation is created leaves no conver
 });
 
 test("a task cancelled after its worker conversation is created settles through its job, and no prompt is admitted", async () => {
-  const { default: teamwork, Workflows, cancelWorkflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts"); const { cancelWorkflows } = await import("./workflow-drive.ts");
   const on: Record<string, Function> = {};
   teamwork({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
@@ -365,7 +365,7 @@ test("a task cancelled after its worker conversation is created settles through 
 });
 
 test("a job's prompt is admitted once: by the start that stored it, or by the next session start after a restart in between", async () => {
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const on: Record<string, Function> = {}, tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
@@ -420,7 +420,7 @@ test("a failed session start shows in the checklist, and a later successful open
 
 // Last: it registers a second module instance, as /reload does, and the first one is replaced.
 test("after a reload only the newest module instance starts workers and watches the status", async () => {
-  const { default: older, Workflows } = await import("./index.ts");
+  const { default: older } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   // A fresh module instance, as /reload's loader gives (its jiti runs without a module cache).
   const reloaded = "./index.ts?reloaded";
   const { default: newer } = await import(reloaded) as typeof import("./index.ts");
@@ -455,7 +455,7 @@ test("a post whose commit to one peer failed is stored and sent as its own messa
   const run = await tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: false, async: true, tasks: [{ role: "explorer", task: "a" }, { role: "explorer", task: "b" }, { role: "explorer", task: "c" }] }, undefined, undefined, ctx);
   const id = run.details.workflowId as string;
   while (started < 3) await new Promise((resolve) => setTimeout(resolve, 10));
-  const { Workflows } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts");
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const jobs = (await workflows()).jobs.filter((job) => job.workflowId === id).sort((a, b) => a.taskIndex - b.taskIndex);
   const conversation = runtime.harness.conversation.bind(runtime.harness);
@@ -510,7 +510,7 @@ test("a post whose commit to one peer failed is stored and sent as its own messa
 });
 
 test("a task's model is checked before the workflow is stored, and the role's and task's choices reach the task", async () => {
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
@@ -528,7 +528,7 @@ test("a task's model is checked before the workflow is stored, and the role's an
 });
 
 test("parallel writers get worktrees beside the repository, read-only roles keep the working directory, and a failure removes them", async () => {
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, realpathSync, existsSync: exists } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -578,7 +578,7 @@ test("the guards are told that gate feedback and peer posts are not the user's i
 });
 
 async function fauxSession(settings: object = {}) {
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
@@ -761,7 +761,7 @@ test("a role may list an MCP tool of a server defined in mcp.json, and tools of 
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { closeWorkerMcp } = await import("@minhtri2710/pi-durable-shared/mcp-tools");
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const dir = mkdtempSync(join(tmpdir(), "teamwork-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] } } }));
@@ -959,7 +959,7 @@ async function projectSession(select?: (title: string, options: string[]) => Pro
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const repo = await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
   execFileSync("git", ["init", "-q", repo]);
   const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [];
@@ -1240,7 +1240,7 @@ test("a path a parallel peer owns is not blamed on the task whose command saw it
 async function runnerSession(respond: (context: any) => any, brief: object = {}) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { fauxProvider } = await import("@earendil-works/pi-ai");
   const repo = await mkdtemp(agentJoin(agentTmp(), "teamwork-runner-"));
   execFileSync("git", ["init", "-q", repo]);
@@ -1545,7 +1545,7 @@ test("on session start an unadmitted report is admitted into the current orchest
     const current = (await session.project()).orchestrator!.conversationId;
     const ended = (id: string, orchestratorConversation: number) => ({ id, mode: "single", cwd: session.repo, async: true, project: "sum-cli", orchestratorConversation, status: "done", tasks: [{ role: "worker", task: "t", instructions: "i", tools: [], provider: "p", modelId: "m", thinkingLevel: "off", status: "done", output: `output of ${id}` }] });
     // What a restart between a workflow's end and its report's admission leaves.
-    await session.runtime.harness.commit(async (tx) => { const state = await tx.doc((await import("./index.ts")).Workflows); state.workflows.push(ended("wcur", current) as any, ended("wold", current + 1000) as any); }, BACKGROUND_CONTEXT);
+    await session.runtime.harness.commit(async (tx) => { const state = await tx.doc((await import("./workflow-doc.ts")).Workflows); state.workflows.push(ended("wcur", current) as any, ended("wold", current + 1000) as any); }, BACKGROUND_CONTEXT);
     await session.on.session_start({}, session.ctx);
     await session.until("both reports marked", async () => (await session.state()).workflows.filter((item) => item.notified).length === 2);
     release();
@@ -1823,7 +1823,7 @@ test("a gate that asks for changes sends its findings to the same orchestrator, 
     await session.on.session_start({}, session.ctx);
     await session.on.agent_settled({}, session.ctx);
     assert.equal(session.sent.length, 2);
-    await session.runtime.harness.commit(async (tx) => { (await tx.doc((await import("./index.ts")).Workflows)).projects![0].milestones![0].gates![0].notified = undefined; }, BACKGROUND_CONTEXT);
+    await session.runtime.harness.commit(async (tx) => { (await tx.doc((await import("./workflow-doc.ts")).Workflows)).projects![0].milestones![0].gates![0].notified = undefined; }, BACKGROUND_CONTEXT);
     await session.on.session_start({}, session.ctx);
     await session.until("the redelivery", async () => session.sent.length === 3);
     await session.on.agent_settled({}, session.ctx);
@@ -1887,7 +1887,7 @@ test("after the last milestone a failing Success Auditor sends the orchestrator 
 
 test("a built-in role's task gets skill_search while a worker extension offers it; a custom role and a task's own tools do not", async () => {
   const { registerWorkerExtension } = await import("@minhtri2710/pi-durable-shared/worker-extensions");
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
   const run = async (ctx: any, tasks: object[]) => {
@@ -1914,7 +1914,7 @@ test("a built-in role's task gets skill_search while a worker extension offers i
 
 test("a task's or role's level picks the least busy available model of the registered levels (the first, when none is busy); a named model wins and an unset level falls through", async () => {
   const unregister = registerLevelsProvider(() => ({ hard: [{ model: "nokey/x" }, { model: "faux/big", thinking: "high" }], easy: [{ model: "faux/tiny", thinking: "low" }] }));
-  const { default: teamwork, Workflows } = await import("./index.ts");
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const tools: Record<string, any> = {};
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), model: { provider: "faux", id: "m" }, thinkingLevel: "medium" };
@@ -2095,7 +2095,7 @@ test("status shows an ended project other than the newest as one line, /teamwork
   const session = await projectSession();
   try {
     await session.propose();
-    const { Workflows, workflowStatus } = await import("./index.ts");
+    const { Workflows } = await import("./workflow-doc.ts"); const { workflowStatus } = await import("./workflow-view.ts");
     const runtime = await getDurableRuntime(session.ctx, "pi-teamwork");
     const now = Date.now(), [base] = await session.projects();
     await runtime.harness.commit(async (tx) => {
@@ -2208,7 +2208,7 @@ test("prepareWorkflow puts AGENTS.md and the shared rules first, then role instr
 });
 
 test("stop() awaits cancellation before committing status=stopped, deduplicates concurrent stops, and blocks resume while stopping", async () => {
-  const { Workflows } = await import("./index.ts");
+  const { Workflows } = await import("./workflow-doc.ts");
   const { createProjectRunner } = await import("./project-runner.ts");
   const ctx = context(`memory-${crypto.randomUUID()}`);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork-test");
