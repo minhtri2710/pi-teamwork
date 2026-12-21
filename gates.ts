@@ -3,7 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { configure, defineDoc, defineEntry, defineExtension, defineTask, GenerationTask, hook, hookTask, LiveDoc, SubmissionSettled, ToolResultEntry, type ConversationId, type EntryId, type Extension, type HookApi, type TaskId, type ToolRegistration, type Tx, type YieldDecision } from "@earendil-works/pi-durable";
 import { SEARCH_TOOLS_NAME } from "@minhtri2710/pi-durable-shared/search-tools";
-import { NO_WEAKENING, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { decodeCodemodeCalls, NO_WEAKENING, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
 
 /**
  * teamwork's own quality gates, installed in its Harness: no other extension is needed. `testCommand` runs after a run
@@ -118,8 +118,7 @@ export async function inspectRun(api: HookApi, context: Context): Promise<{ edit
       if (ToolResultEntry.is(entry) && message?.role === "toolResult") {
         if (message.toolName === "codemode") {
           // A script's nested calls leave no entries of their own, only rows in its result's details.
-          const rows = (message.details as { calls?: { name?: unknown; args?: unknown; status?: unknown }[] } | undefined)?.calls;
-          for (const row of rows ?? []) if (row.status === "ok" || (row.name === "bash" && row.status === "error")) nested(String(row.name), row.args);
+          for (const row of decodeCodemodeCalls(message)) if (row.status === "ok" || (row.name === "bash" && row.status === "error")) nested(row.name, row.args);
         } else if (typeof message.toolCallId === "string") { answered.add(message.toolCallId); if (!message.isError) ok.add(message.toolCallId); }
       } else if (message?.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) if (part.type === "toolCall" && typeof part.id === "string") calls.set(part.id, { name: part.name, args: part.arguments });
