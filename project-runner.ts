@@ -18,17 +18,17 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
-import { builtInTools, peerNames, writesFiles } from "./workflow-utils.ts";
+import { builtInTools, peerNames, stringEnum, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./workflow-doc.ts";
 
-export const ThinkingSchema = Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "Thinking level; omitted: the role's, else the session's" });
+export const ThinkingSchema = stringEnum(MODEL_THINKING_LEVELS, { description: "Thinking level; omitted: the role's, else the session's" });
 export const ModelSchema = Type.String({ description: "provider/id; omitted: the role's, else the session's model" });
-const levelSchema = (description: string) => Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description });
+const levelSchema = (description: string) => stringEnum(TASK_LEVELS, { description });
 export const LevelSchema = levelSchema("Difficulty: the least busy available model of this configured level, used when no model is named; unset or none available: the next choice");
 /** One task of a workflow, as teamwork_workflow and project_delegate take it. */
 export const WorkTaskSchema = Type.Object({ role: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 12000 }), owns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { maxItems: 100, description: "The only paths this task may edit or write, besides its scratch directory: files, or directories ending in /, relative to the working directory; no globs. Parallel tasks may not overlap." })), tools: Type.Optional(Type.Array(Type.String({ description: "Replaces the role's tools for this task: same names as a role's tools, and mcp__<server>__* for every tool of a connected MCP server" }))), model: Type.Optional(ModelSchema), level: Type.Optional(LevelSchema), thinking: Type.Optional(ThinkingSchema) });
-const ModeSchema = Type.Union([Type.Literal("single"), Type.Literal("parallel"), Type.Literal("chain")]);
+export const ModeSchema = stringEnum(["single", "parallel", "chain"] as const);
 /** Tasks of one workflow at most, and active task slots across workflows. */
 export const MAX_TASKS = 8;
 const MAX_MILESTONES = 12, MAX_NUDGES = 2;

@@ -2,12 +2,12 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationIdle, defineExtension, defineTool, type ConversationId, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { peerLine, peerNames } from "./workflow-utils.ts";
+import { peerLine, peerNames, stringEnum } from "./workflow-utils.ts";
 import type { PeerMessage, Workflows } from "./workflow-doc.ts";
 
 type WorkflowsDoc = typeof Workflows;
 
-const MessageSchema = Type.Object({ action: Type.Union([Type.Literal("post"), Type.Literal("read")]), to: Type.Optional(Type.String({ description: "post: a peer's task name from your instructions, or 'all'" })), text: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: "post: the message" })) });
+const MessageSchema = Type.Object({ action: stringEnum(["post", "read"] as const), to: Type.Optional(Type.String({ description: "post: a peer's task name from your instructions, or 'all'" })), text: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: "post: the message" })) });
 type MessageArgs = { action: "post" | "read"; to?: string; text?: string };
 export type Messaging = { ref: { value?: DurableRuntime }; tool: ToolRegistration; extension: Extension<ToolRegistration> };
 /**

@@ -1,4 +1,10 @@
+import { Type } from "typebox";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
+
+/** TypeBox-typed wrapper around pi-ai's `StringEnum` (`{ type: "string", enum: [...] }`) for provider-portable schemas. */
+export const stringEnum = <const T extends readonly string[]>(values: T, options?: { description?: string; default?: T[number] }) =>
+  Type.Unsafe<T[number]>(StringEnum(values, options));
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { preview } from "@minhtri2710/pi-durable-shared/status";
 import { offeredWorkerTool } from "@minhtri2710/pi-durable-shared/worker-tools";

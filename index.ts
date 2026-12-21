@@ -19,7 +19,7 @@ import { codemodeOf, workerCodemode } from "@minhtri2710/pi-durable-shared/worke
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { flushDurableUsage, getDurableRuntime, hasDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { PEER_PREFIX } from "./workflow-utils.ts";
+import { PEER_PREFIX, stringEnum } from "./workflow-utils.ts";
 import { createMessaging } from "./messaging.ts";
 import { brief } from "./workflow-state.ts";
 import { openTeamworkPane } from "./pane.ts";
@@ -38,17 +38,16 @@ const RoleSchema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 48
 const SendSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32, description: "A finished task's job id, from the workflow report or teamwork_status" }), message: Type.String({ minLength: 1, maxLength: 12000 }) });
 const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 32 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), beforeEntryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show entries older than this one; the previous page names it" })), entryId: Type.Optional(Type.Integer({ minimum: 1, description: "Show only this entry, in full: a [system] entry's whole prompt and tool descriptions" })) });
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
-const literals = <T extends string>(values: readonly T[], options?: { description: string }) => Type.Union(values.map((value) => Type.Literal(value)), options);
 const ProjectSchema = Type.Object({
   action: Type.Literal("propose"),
   name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "Slug of a-z, 0-9 and -, at most 48 characters; names .teamwork/<name>/" }),
   objective: Type.String({ minLength: 1, maxLength: 4000 }),
-  purpose: literals(PURPOSES),
+  purpose: stringEnum(PURPOSES),
   audience: Type.String({ minLength: 1, maxLength: 1000 }),
-  path: literals(EXECUTION_PATHS, { description: `The execution path the goal's signals chose: ${EXECUTION_PATHS.map((path) => `${path} (${PATHS[path].signal})`).join("; ")}` }),
-  requirements: Type.Array(Type.Object({ id: Type.String({ pattern: "^R[1-9][0-9]*$", description: "R1, R2, ..." }), text: Type.String({ minLength: 1, maxLength: 2000 }), verify: Type.Object({ kind: literals(VERIFY_KINDS), detail: Type.String({ minLength: 1, maxLength: 2000, description: "The test suite, the benchmark or metric script, or the rubric an independent agent judges" }) }) }), { minItems: 1, maxItems: 20 }),
+  path: stringEnum(EXECUTION_PATHS, { description: `The execution path the goal's signals chose: ${EXECUTION_PATHS.map((path) => `${path} (${PATHS[path].signal})`).join("; ")}` }),
+  requirements: Type.Array(Type.Object({ id: Type.String({ pattern: "^R[1-9][0-9]*$", description: "R1, R2, ..." }), text: Type.String({ minLength: 1, maxLength: 2000 }), verify: Type.Object({ kind: stringEnum(VERIFY_KINDS), detail: Type.String({ minLength: 1, maxLength: 2000, description: "The test suite, the benchmark or metric script, or the rubric an independent agent judges" }) }) }), { minItems: 1, maxItems: 20 }),
   acceptance: Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 20, description: "Testable acceptance criteria" }),
-  ruledOut: Type.Array(literals(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
+  ruledOut: Type.Array(stringEnum(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
 });
 const ResumeSchema = Type.Object({ name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "The project's name" }), note: Type.Optional(Type.String({ maxLength: 4000, description: "The user's decision, in their words: what they approved or prepared; the next orchestrator follows it" })) });
 // Each load of this module is one instance, and /reload loads another. Only the latest, until its shutdown, starts workers
