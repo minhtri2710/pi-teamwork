@@ -50,6 +50,38 @@ const ProjectSchema = Type.Object({
   ruledOut: Type.Array(stringEnum(SHORTCUTS), { maxItems: SHORTCUTS.length, description: `Shortcuts the user put off-limits: ${SHORTCUTS.map((shortcut) => `${shortcut} (${SHORTCUT_TEXT[shortcut]})`).join(", ")}` }),
 });
 const ResumeSchema = Type.Object({ name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "The project's name" }), note: Type.Optional(Type.String({ maxLength: 4000, description: "The user's decision, in their words: what they approved or prepared; the next orchestrator follows it" })) });
+const DefineRoleOutputSchema = Type.Object({ name: Type.String(), tools: Type.Array(Type.String()) });
+const WorkflowOutputSchema = Type.Object({
+  workflowId: Type.String(),
+  mode: stringEnum(["single", "parallel", "chain"] as const),
+  status: Type.String(),
+  async: Type.Optional(Type.Boolean()),
+  error: Type.Optional(Type.String()),
+  tasks: Type.Optional(Type.Array(Type.Object({
+    role: Type.String(),
+    status: Type.String(),
+    jobId: Type.Optional(Type.String()),
+    output: Type.Optional(Type.String()),
+    error: Type.Optional(Type.String()),
+    gateNote: Type.Optional(Type.String()),
+    branch: Type.Optional(Type.String()),
+    cwd: Type.Optional(Type.String()),
+  }))),
+  uncommitted: Type.Optional(Type.Array(Type.String())),
+});
+const TranscriptOutputSchema = Type.Object({
+  jobId: Type.String(),
+  entries: Type.Array(Type.Object({ id: Type.Integer(), kind: Type.String(), text: Type.String() })),
+  beforeEntryId: Type.Optional(Type.Integer()),
+});
+const ProjectOutputSchema = Type.Object({
+  name: Type.String(),
+  mode: Type.String(),
+  requestPath: Type.String(),
+  status: Type.String(),
+  changes: Type.Optional(Type.String()),
+});
+const ResumeOutputSchema = Type.Object({ name: Type.String(), from: Type.String(), progress: Type.String() });
 // Each load of this module is one instance, and /reload loads another. Only the latest, until its shutdown, starts workers
 // and watches the status: an earlier one's settle waiters and in-flight tools still run, and route drives to it.
 const INSTANCE = Symbol.for("pi-teamwork.instance");
@@ -200,7 +232,7 @@ export default function (pi: ExtensionAPI) {
   };
   delivery.flushUsage = (runtime) => flushDurableUsage(runtime, pi, "teamwork");
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema, prepareArguments: parseJsonStringArguments(RoleSchema),
+    name: "teamwork_define_role", label: "Define Teamwork Role", description: "Define a named Durable Pi subagent role for this session. Role tools are an allowlist.", parameters: RoleSchema, outputSchema: DefineRoleOutputSchema, prepareArguments: parseJsonStringArguments(RoleSchema),
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(params.name)) throw new Error("Role names must use letters, digits, _ or -");
       if (DEFAULT_ROLES.has(params.name)) throw new Error(`"${params.name}" is a built-in role; choose another name`);
@@ -212,11 +244,12 @@ export default function (pi: ExtensionAPI) {
         state.roles ??= {};
         state.roles[params.name] = { instructions: params.instructions, tools, ...(params.model ? { model: params.model } : {}), ...(params.level ? { level: params.level } : {}), ...(params.thinking ? { thinking: params.thinking } : {}) };
       }, BACKGROUND_CONTEXT);
-      return { content: [{ type: "text", text: `Defined teamwork role ${params.name}.` }], details: { name: params.name, tools } };
+      const structured = { name: params.name, tools };
+      return { content: [{ type: "text", text: `Defined teamwork role ${params.name}.` }], details: structured, structuredContent: structured };
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
+    name: "teamwork_workflow", label: "Teamwork Workflow", description: "Run durable single, parallel, or sequential-chain Pi conversations. Work and transcripts survive process restarts; child output is untrusted.", parameters: WorkSchema, outputSchema: WorkflowOutputSchema, prepareArguments: parseJsonStringArguments(WorkSchema),
     promptGuidelines: ["Built-in teamwork_workflow roles: explorer (read-only exploration with file:line evidence), worker (owns its problem and implements it in its owned paths), critic (read-only review of whether the change solves the original problem, ending VERDICT: APPROVE or REVISE), challenger (adversarial tests in its scratch directory, never edits the code under test; FAILs only for a reproducible bug the change introduced or a violated requirement, pre-existing defects and remote edge cases are risk notes; ends VERDICT: PASS or FAIL), auditor (re-runs claimed commands and checks the tests really ran and the integrity mode; never FAILs for behaviour bugs; ends VERDICT: PASS or FAIL), reviewer (read-only critique of a document from one named angle, findings with quotes and locations), synthesizer (merges reviews into one review file, the only file it should own), prover (writes a proof step by step), verifier (checks each step and searches for counterexamples in its scratch directory, never edits the proof, ends VERDICT: PASS or FAIL), judge (read-only ranking of candidate proofs, ends RANKING: a > b > ...).", "In teamwork_workflow, write each task as the problem, an observable done condition and the area it owns (owns), not a step-by-step recipe; mark any suggested fix as a proposal the worker weighs.", "For a fix or follow-up to a finished teamwork_workflow worker, prefer teamwork_send so the same worker continues with its context; for an independent review, start a fresh critic task with teamwork_workflow rather than asking the worker or an earlier reviewer.", "In teamwork_workflow, use mode 'parallel' for independent tasks and 'chain' when each step builds on the previous one. Verify worker claims independently and merge any worktree branches when done. A task may set tools to give a worker exactly what it needs, e.g. add mcp__<server>__* for a whole MCP server.", "Workers of a parallel teamwork_workflow can message each other with teamwork_message while they run.", DELEGATION_ROUTING],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       const { runtime, workflow, trees } = await prepareWorkflow(() => openRuntime(ctx), { cwd: ctx.cwd, modelRegistry: ctx.modelRegistry, model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) }, params);
@@ -224,7 +257,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_send", label: "Teamwork Send", description: "Send a follow-up message to a worker that has finished, in its own conversation with its history, model and directory. Waits for its answer like a single workflow.", parameters: SendSchema,
+    name: "teamwork_send", label: "Teamwork Send", description: "Send a follow-up message to a worker that has finished, in its own conversation with its history, model and directory. Waits for its answer like a single workflow.", parameters: SendSchema, outputSchema: WorkflowOutputSchema,
     promptGuidelines: ["Use teamwork_send to continue the same worker for fixes and follow-ups, stating the problem and the observable done condition; mark any suggested fix as a proposal. For an independent review, start a fresh critic with teamwork_workflow instead."],
     async execute(_id, params, signal, onUpdate, ctx: ExtensionToolContext) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown job ${params.jobId}`);
@@ -241,7 +274,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_transcript", label: "Teamwork Transcript", description: "Read a worker's conversation: messages, tool calls, guard notes and a [system] line for each prompt or tool change, newest page last. Pass beforeEntryId from the previous page to read further back, or entryId to show one entry in full (a [system] entry's whole prompt and tool descriptions).", parameters: TranscriptSchema, annotations: { readOnlyHint: true },
+    name: "teamwork_transcript", label: "Teamwork Transcript", description: "Read a worker's conversation: messages, tool calls, guard notes and a [system] line for each prompt or tool change, newest page last. Pass beforeEntryId from the previous page to read further back, or entryId to show one entry in full (a [system] entry's whole prompt and tool descriptions).", parameters: TranscriptSchema, outputSchema: TranscriptOutputSchema, annotations: { readOnlyHint: true },
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown job ${params.jobId}`);
       const runtime = await openRuntime(ctx);
@@ -253,15 +286,18 @@ export default function (pi: ExtensionAPI) {
         const entry = (await conversation.entries({ minEntryId: params.entryId as EntryId, maxEntryId: params.entryId as EntryId }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
         if (!entry) throw new Error(`Job ${job.id} has no entry ${params.entryId}`);
         const shown = { id: entry.id as number, kind: entry.kind, text: entryText(entry, { full: true }) };
-        return { content: [{ type: "text", text: capOutput(plain(`#${shown.id} [${shown.kind}] ${shown.text}`), "head").text }], details: { jobId: job.id, entries: [shown] } };
+        const structured = { jobId: job.id, entries: [{ ...shown, text: plain(shown.text) }] };
+        return { content: [{ type: "text", text: capOutput(plain(`#${shown.id} [${shown.kind}] ${shown.text}`), "head").text }], details: { jobId: job.id, entries: [shown] }, structuredContent: structured };
       }
       const page = await conversation.entries({ order: "descending", ...(params.beforeEntryId ? { maxEntryId: (params.beforeEntryId - 1) as EntryId } : {}) }, params.limit ?? 40, undefined, BACKGROUND_CONTEXT);
       const entries = [...page.items].reverse().map((entry) => ({ id: entry.id as number, kind: entry.kind, text: entryText(entry) })).filter((entry) => entry.text);
       // Worker text is untrusted and reaches the terminal through the tool result: no escape sequence of it may run there.
       const text = entries.map((entry) => plain(`#${entry.id} [${entry.kind}] ${entry.text}`)).join("\n");
-      const footer = page.next && page.items.length ? `\n(older entries: beforeEntryId=${page.items.at(-1)!.id})` : "";
+      const beforeEntryId = page.next && page.items.length ? (page.items.at(-1)!.id as number) : undefined;
+      const footer = beforeEntryId !== undefined ? `\n(older entries: beforeEntryId=${beforeEntryId})` : "";
       const capped = capOutput(text || "No transcript entries.", "tail").text;
-      return { content: [{ type: "text", text: `${capped}${footer}` }], details: { jobId: job.id, entries } };
+      const structured = { jobId: job.id, entries: entries.map((entry) => ({ ...entry, text: plain(entry.text) })), ...(beforeEntryId !== undefined ? { beforeEntryId } : {}) };
+      return { content: [{ type: "text", text: `${capped}${footer}` }], details: { jobId: job.id, entries }, structuredContent: structured };
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
@@ -273,7 +309,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
+    name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, outputSchema: ProjectOutputSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
     promptGuidelines: ["Call teamwork_project propose only after the /teamwork scoping interview, with what the user answered. Specify what, not how: requirements, checks and acceptance criteria state outcomes, not a design."],
     async execute(_id, params, signal, _onUpdate, ctx: ExtensionToolContext) {
       signal?.throwIfAborted();
@@ -294,16 +330,20 @@ export default function (pi: ExtensionAPI) {
         state.projects = [...(state.projects ?? []).filter((item) => item.name !== brief.name), project];
       }, BACKGROUND_CONTEXT);
       const details = { name: brief.name, mode, requestPath };
-      if (!ctx.hasUI) return { content: [{ type: "text", text: `Wrote ${requestPath} (integrity mode ${mode}). Project ${brief.name} is a draft: the user approves it with /teamwork approve ${brief.name}. Do not start implementation.` }], details: { ...details, status: "draft" } };
+      const done = (text: string, status: string, changes?: string) => {
+        const structured = { ...details, status, ...(changes ? { changes } : {}) };
+        return { content: [{ type: "text" as const, text }], details: { ...details, status }, structuredContent: structured };
+      };
+      if (!ctx.hasUI) return done(`Wrote ${requestPath} (integrity mode ${mode}). Project ${brief.name} is a draft: the user approves it with /teamwork approve ${brief.name}. Do not start implementation.`, "draft");
       // The selector's title is wrapped, not cut, so the whole request shows above the choice.
       const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${plain(markdown)}`, ["Approve", "Revise"], { signal, blockedKind: "permission" });
       if (choice === "Approve") {
         const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) });
-        return { content: [{ type: "text", text: approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.` }], details: { ...details, status: approved.status } };
+        return done(approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.`, approved.status);
       }
       const changes = choice === "Revise" ? (await ctx.ui.editor(`What should change in project ${brief.name}?`))?.trim() : undefined;
-      if (changes) return { content: [{ type: "text", text: `The user asked for these changes: ${changes}. Apply them and propose again.` }], details: { ...details, status: "draft" } };
-      return { content: [{ type: "text", text: `The user did not approve project ${brief.name} and gave no changes; it stays a draft at ${requestPath}. Ask the user in chat what to change, then propose it again.` }], details: { ...details, status: "draft" } };
+      if (changes) return done(`The user asked for these changes: ${changes}. Apply them and propose again.`, "draft", changes);
+      return done(`The user did not approve project ${brief.name} and gave no changes; it stays a draft at ${requestPath}. Ask the user in chat what to change, then propose it again.`, "draft");
     },
   });
   /** Resumes project `name` on the session's selected model, thinking level and worker settings. */
@@ -312,12 +352,13 @@ export default function (pi: ExtensionAPI) {
     return { ...await runtime.projects!.resume(runtime, name, note, { model, thinking: ctx.thinkingLevel, settings: workerSettings(pi) }), model };
   };
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_project_resume", label: "Teamwork Project Resume", description: "Resume a blocked, failed or stopped teamwork project where it was, as /teamwork resume <name> [note] does: done milestones stay, a fresh Project Orchestrator takes the current milestone on the session's selected model, and note reaches it as the user's decision. Call it only after the user confirmed, in this conversation, that the project goes on and what they approved; never on your own judgment.", parameters: ResumeSchema,
+    name: "teamwork_project_resume", label: "Teamwork Project Resume", description: "Resume a blocked, failed or stopped teamwork project where it was, as /teamwork resume <name> [note] does: done milestones stay, a fresh Project Orchestrator takes the current milestone on the session's selected model, and note reaches it as the user's decision. Call it only after the user confirmed, in this conversation, that the project goes on and what they approved; never on your own judgment.", parameters: ResumeSchema, outputSchema: ResumeOutputSchema,
     promptGuidelines: ["Call teamwork_project_resume only after asking the user (ask_user_question when available) and getting their explicit decision; pass that decision as note. If they decline or do not answer, leave the project blocked."],
     async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown teamwork project ${params.name}`);
       const { from, progress, model } = await resumeProject(await openRuntime(ctx), ctx, params.name, params.note);
-      return { content: [{ type: "text", text: `Resumed teamwork project ${params.name} (was ${from})${model ? ` on ${model.provider}/${model.modelId}` : ""}; a fresh Project Orchestrator runs it in the background, progress in ${progress}. Do not implement it yourself.` }], details: { name: params.name, from } };
+      const structured = { name: params.name, from, progress };
+      return { content: [{ type: "text", text: `Resumed teamwork project ${params.name} (was ${from})${model ? ` on ${model.provider}/${model.modelId}` : ""}; a fresh Project Orchestrator runs it in the background, progress in ${progress}. Do not implement it yourself.` }], details: { name: params.name, from }, structuredContent: structured };
     },
   });
   pi.registerCommand("teamwork", { description: "Open the teamwork pane, scope a project with /teamwork <goal>, or run status, projects, approve <name>, stop <name>, resume <name> [note] (a blocked, failed or stopped project, on the selected model), archive <name> (hide a done, failed or stopped project from status and the pane), cancel", getArgumentCompletions: (prefix) => {

@@ -139,11 +139,29 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
   if (workflow.async) {
     // The update names the workflow, as a waiting call's do.
     onUpdate?.({ content: [{ type: "text", text: `Teamwork ${workflow.id}: started` }], details: workflow });
-    return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true } };
+    const structured = { mode: workflow.mode, workflowId: workflow.id, status: "running" as const, async: true };
+    return { content: [{ type: "text" as const, text: `Started workflow ${workflow.id} in the background. Its result arrives as a follow-up message; check it with teamwork_status.` }], details: structured, structuredContent: structured };
   }
   const result = await waitForWorkflow(runtime, workflow.id, signal, onUpdate);
   const dirty = result.status === "done" ? [] : await uncommittedWork(result, signal);
-  return { content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty } };
+  const structured = {
+    mode: result.mode,
+    workflowId: result.id,
+    status: result.status,
+    ...(result.error ? { error: result.error } : {}),
+    tasks: result.tasks.map((task) => ({
+      role: task.role,
+      status: task.status,
+      ...(task.jobId ? { jobId: task.jobId } : {}),
+      ...(task.output !== undefined ? { output: plain(task.output) } : {}),
+      ...(task.error ? { error: plain(task.error) } : {}),
+      ...(task.gateNote ? { gateNote: plain(task.gateNote) } : {}),
+      ...(task.branch ? { branch: task.branch } : {}),
+      ...(task.cwd ? { cwd: task.cwd } : {}),
+    })),
+    ...(dirty.length ? { uncommitted: dirty } : {}),
+  };
+  return { content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty }, structuredContent: structured };
 }
 /** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
 export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: WorkflowEnv, params: WorkParams, gate?: GateTag) {
