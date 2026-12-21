@@ -955,21 +955,21 @@ test("a worker of a parallel workflow messages a running peer; an unknown peer, 
 });
 
 /** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` and `editor` as the UI answers them (no UI when `select` is omitted). */
-async function projectSession(select?: (title: string, options: string[]) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
+async function projectSession(select?: (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const repo = await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
   execFileSync("git", ["init", "-q", repo]);
-  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [];
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [], selectOpts: ({ signal?: AbortSignal; blockedKind?: string } | undefined)[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
-  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[]) => { titles.push(title); return await select!(title, options); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
+  const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => { titles.push(title); selectOpts.push(opts); return await select!(title, options, opts); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
-  const propose = (over: object = {}) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, undefined, undefined, ctx);
+  const propose = (over: object = {}, signal?: AbortSignal) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, signal, undefined, ctx);
   const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
   const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
-  return { repo, tools, commands, sent, notes, titles, ctx, propose, projects, close };
+  return { repo, tools, commands, sent, notes, titles, selectOpts, ctx, propose, projects, close };
 }
 
 test("propose writes request.md and a scratch directory, and excludes .teamwork/ from git once across two proposals", async () => {
@@ -1031,6 +1031,21 @@ test("with UI the request is shown for approval: Approve approves it, a cancelle
     const title = session.titles.at(-1)!;
     assert.match(title, /^Approve teamwork project sum-cli\?\n/);
     assert.match(title, /^\| R2 \| rejects non-integers with exit 2 \| tests \| node --test \|$/m, "the whole request, line by line");
+    assert.equal(session.selectOpts.at(-1)?.blockedKind, "permission");
+  } finally { await session.close(); }
+});
+
+test("teamwork_project forwards signal and blockedKind: permission to approval select", async () => {
+  const controller = new AbortController();
+  const session = await projectSession(async (_title, _options, opts) => {
+    assert.equal(opts?.signal, controller.signal);
+    assert.equal(opts?.blockedKind, "permission");
+    return undefined;
+  });
+  try {
+    await session.propose({}, controller.signal);
+    controller.abort();
+    await assert.rejects(session.propose({}, controller.signal));
   } finally { await session.close(); }
 });
 

@@ -273,7 +273,8 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
     promptGuidelines: ["Call teamwork_project propose only after the /teamwork scoping interview, with what the user answered. Specify what, not how: requirements, checks and acceptance criteria state outcomes, not a design."],
-    async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
+    async execute(_id, params, signal, _onUpdate, ctx: ExtensionToolContext) {
+      signal?.throwIfAborted();
       const brief: ProjectBrief = { name: params.name, objective: params.objective, purpose: params.purpose, audience: params.audience, path: params.path, requirements: params.requirements.map((item) => ({ id: item.id, text: item.text, verify: { kind: item.verify.kind, detail: item.verify.detail } })), acceptance: [...params.acceptance], ruledOut: [...params.ruledOut] };
       const errors = validateBrief(brief);
       if (errors.length) throw new Error(`Invalid project brief:\n${errors.join("\n")}`);
@@ -293,7 +294,7 @@ export default function (pi: ExtensionAPI) {
       const details = { name: brief.name, mode, requestPath };
       if (!ctx.hasUI) return { content: [{ type: "text", text: `Wrote ${requestPath} (integrity mode ${mode}). Project ${brief.name} is a draft: the user approves it with /teamwork approve ${brief.name}. Do not start implementation.` }], details: { ...details, status: "draft" } };
       // The selector's title is wrapped, not cut, so the whole request shows above the choice.
-      const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${plain(markdown)}`, ["Approve", "Revise"]);
+      const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${plain(markdown)}`, ["Approve", "Revise"], { signal, blockedKind: "permission" });
       if (choice === "Approve") {
         const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) });
         return { content: [{ type: "text", text: approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.` }], details: { ...details, status: approved.status } };
