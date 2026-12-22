@@ -243,7 +243,7 @@ test("orchestratorInstructions lists the configured levels and how to choose the
 
 test("gateTasks runs every gate in round 1, then only the gates that failed the round before, and every gate after a Success Auditor or a round without verdicts", () => {
   const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
-  const round = (n: number, verdicts: [string, string][], extra = {}) => ({ round: n, workflow: `g${n}`, pass: false, at: 0, verdicts: verdicts.map(([role, verdict]) => ({ role, verdict })), ...extra });
+  const round = (n: number, verdicts: [string, string][], extra = {}) => ({ round: n, workflow: `g${n}`, pass: false, at: 0, tree: "t", verdicts: verdicts.map(([role, verdict]) => ({ role, verdict })), ...extra });
   const roles = (gates: ReturnType<typeof round>[], next: number) => gateTasks(project, { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running", gates }, next, { tree: "t" }).map((task) => task.role);
   const r1 = round(1, [["critic", "APPROVE"], ["challenger", "FAIL"], ["auditor", "FAIL"]]), r2 = round(2, [["challenger", "FAIL"]]);
   assert.deepEqual(roles([], 1), ["critic", "challenger", "auditor"]);
@@ -279,6 +279,9 @@ test("gateTasks invalidates prior passing gates on round 2+ when the tree change
   assert.deepEqual(gateTasks(project, milestone, 2, { tree: "aaa" }).map((task) => task.role), ["challenger"]);
   assert.deepEqual(gateTasks(project, milestone, 2, { tree: "bbb" }).map((task) => task.role), ["critic", "challenger", "auditor"]);
   assert.deepEqual(gateTasks(project, milestone, 2, { error: "git failed" }).map((task) => task.role), ["critic", "challenger", "auditor"]);
+  // Outside git neither round has a snapshot: a fix may have broken what passed before it.
+  const { tree: _tree, ...bare } = r1;
+  assert.deepEqual(gateTasks(project, { ...milestone, gates: [bare] }, 2, { error: "not a git repository" }).map((task) => task.role), ["critic", "challenger", "auditor"]);
 });
 
 test("a reader of plan.md and progress.md while they are rewritten sees one whole version, never an empty or partial file", async () => {

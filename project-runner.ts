@@ -354,14 +354,14 @@ Evidence: ${milestone.evidence ?? "(none)"}
 Inspect the change the milestone made with \`git status\` and \`git diff\` (also untracked files) in ${project.cwd}; work of earlier milestones, listed in ${artifactPath(project, "progress.md")}, may be in it too.${deliverable(project)}${sinceLastRound(project, milestone, round, snapshot)}`;
 /**
  * The gates a round runs: all of the path's in round 1, afterwards only those that did not pass in the round before when
- * the working tree did not change since that round. When the previous round had a snapshot and the current submission's
- * snapshot differs or could not be taken, prior passes are invalidated so every gate re-runs against the changed work.
+ * the working tree is known not to have changed since that round: both submissions have a snapshot and the two are equal.
+ * Otherwise, also outside git, prior passes are invalidated so every gate re-runs against the changed work.
  * Also runs every gate when the previous round was the Success Auditor's or left no verdict of a gate of the path.
  */
-function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot?: { tree: string } | { error: string }): readonly GateRole[] {
+function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot: { tree: string } | { error: string }): readonly GateRole[] {
   const all: readonly GateRole[] = PATHS[project.brief.path].gates, previous = (milestone.gates ?? []).findLast((item) => item.round === round - 1);
   if (round <= 1 || !previous || previous.success) return all;
-  if (previous.tree && snapshot && (!("tree" in snapshot) || previous.tree !== snapshot.tree)) return all;
+  if (!("tree" in snapshot) || previous.tree !== snapshot.tree) return all;
   const failed = previous.verdicts.filter((item) => item.verdict !== ACCEPTED[item.role]?.[0]).map((item) => item.role);
   const rerun = all.filter((gate) => failed.includes(gate));
   return rerun.length ? rerun : all;
