@@ -1,12 +1,11 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, defineExtension, hook, ToolResultEntry, ToolTask, type ConversationId, type EntryRecord, type Extension, type ToolDiagnostic, type Tx } from "@earendil-works/pi-durable";
+import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { lstat, readFile, readlink } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 /**
@@ -108,14 +107,10 @@ export function ownershipNote(entries: readonly EntryRecord[]): string | undefin
   return paths.size ? `OWNERSHIP: wrote ${[...paths].join(", ")} outside owns` : undefined;
 }
 
-/** Resolves a tool's path argument as pi-durable's `edit` and `write` do: a leading `@`, `~` and `file://` included. */
-function toolPath(cwd: string, path: string): string {
-  let normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  if (normalized === "~") normalized = homedir();
-  else if (normalized.startsWith("~/")) normalized = join(homedir(), normalized.slice(2));
-  else if (normalized.startsWith("file://")) { try { normalized = fileURLToPath(normalized); } catch { /* an ordinary path, as the tools keep it */ } }
-  return resolve(cwd, normalized);
-}
+/** True when `path` names an entry, a dangling symlink included, as pi-durable's `exists` counts it. */
+const present = (path: string) => { try { lstatSync(path); return true; } catch { return false; } };
+/** The path pi-durable's tool `name` changes: `write` the one written, `edit` the first spelling that exists, else the one written. */
+const toolPath = (name: string, path: string, cwd: string) => (name === "edit" ? readPaths(path, cwd).find(present) : undefined) ?? writtenPath(path, cwd);
 
 /** Per-conversation limits, written when the worker's conversation is created; a fork keeps its parent's. `owns` unset: unrestricted. `peers`: the absolute owned paths of the workflow's other tasks. */
 const Ownership = defineDoc<{ cwd?: string; scratch?: string; owns?: string[]; peers?: string[] } & Record<string, JsonValue>>({ kind: "teamwork.ownership", version: 1, scope: "conversation", history: "latest", fork: "current", initial: () => ({}), checkpointWhen: () => false });
@@ -153,7 +148,7 @@ export function createOwnershipExtension(): Extension {
         }
         const raw = (call.arguments as { path?: unknown }).path;
         if (typeof raw !== "string") return undefined;
-        const path = toolPath(config.cwd, raw);
+        const path = toolPath(call.name, raw, config.cwd);
         if (mayWrite(path, config.owns.map((owned) => resolve(config.cwd!, owned)), config.scratch)) return undefined;
         return { block: `Blocked by teamwork ownership: ${raw} is outside ${config.owns.length ? `the paths this task owns (${config.owns.join(", ")}) and ` : ""}its scratch directory ${config.scratch}. Write only there; report what else needs changing instead.` };
       },

@@ -1171,6 +1171,57 @@ test("a worker with owns is blocked writing outside them, also from a code-mode 
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+/** Runs a worker owning `owns` in `repo` through `calls`, one a turn, and returns each call's result message as JSON. */
+async function ownedCalls(repo: string, owns: string[], calls: [name: string, args: object][]) {
+  const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession();
+  const { fauxToolCall } = await import("@earendil-works/pi-ai");
+  const results: string[] = [];
+  faux.setResponses([...calls, undefined].map((call, index) => (context: any) => {
+    if (index) results.push(JSON.stringify(context.messages.at(-1)));
+    return call ? fauxAssistantMessage([fauxToolCall(call[0], call[1] as any)], { stopReason: "toolUse" }) : fauxAssistantMessage("done");
+  }) as any);
+  const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", owns }] }, undefined, undefined, { ...ctx, cwd: repo });
+  assert.equal(result.details.status, "done");
+  await closeDurableRuntime(ctx, "pi-teamwork");
+  return results;
+}
+
+test("a write is judged at the path as written: a leading @ is part of the name", async () => {
+  const { existsSync: exists, readFileSync } = await import("node:fs");
+  const repo = await ownedRepo(), write: [string, object] = ["write", { path: "@src/x", content: "X" }];
+  assert.match((await ownedCalls(repo, ["src/x"], [write]))[0], /Blocked by teamwork ownership: @src\/x is outside/);
+  assert.equal(exists(agentJoin(repo, "@src")), false);
+  assert.match((await ownedCalls(repo, ["@src/x"], [write]))[0], /Successfully wrote to @src\/x/);
+  assert.equal(readFileSync(agentJoin(repo, "@src/x"), "utf8"), "X");
+  assert.equal(exists(agentJoin(repo, "src")), false);
+});
+
+test("a file:// URL that names no local path is refused, though pi-durable would open it as an ordinary path the worker owns", async () => {
+  const { existsSync: exists } = await import("node:fs");
+  const repo = await ownedRepo(), path = "file://evil.example/x";
+  for (const result of await ownedCalls(repo, ["file:/"], [["write", { path, content: "X" }], ["edit", { path, edits: [{ oldText: "a", newText: "b" }] }]])) assert.match(result, /Tool call blocked/);
+  assert.equal(exists(agentJoin(repo, "file:")), false);
+});
+
+test("an edit is judged at the spelling pi-durable selects: the first that exists, else as written", async () => {
+  const { readFileSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const repo = await ownedRepo();
+  const both = "a\u3000b.txt", bothPlain = "a b.txt", plain = "c d.txt", narrow = "1\u202FAM.txt", dangling = "e\u3000f.txt", danglingPlain = "e f.txt";
+  for (const name of [both, bothPlain, plain, narrow, danglingPlain]) writeFileSync(agentJoin(repo, name), "old\n");
+  symlinkSync(agentJoin(repo, "gone.txt"), agentJoin(repo, dangling));
+  const edit = (path: string): [string, object] => ["edit", { path, edits: [{ oldText: "old", newText: "new" }] }];
+  const text = (name: string) => readFileSync(agentJoin(repo, name), "utf8");
+
+  const blocked = await ownedCalls(repo, [bothPlain, "c\u3000d.txt", "1 AM.txt", danglingPlain], [edit(both), edit("c\u3000d.txt"), edit("1 AM.txt"), edit(dangling)]);
+  for (const result of blocked) assert.match(result, /Blocked by teamwork ownership/);
+  for (const name of [both, bothPlain, plain, narrow, danglingPlain]) assert.equal(text(name), "old\n", name);
+
+  const allowed = await ownedCalls(repo, [both, plain, narrow], [edit(both), edit("c\u3000d.txt"), edit("1 AM.txt")]);
+  for (const result of allowed) assert.match(result, /Successfully replaced/);
+  for (const name of [both, plain, narrow]) assert.equal(text(name), "new\n", name);
+  assert.equal(text(bothPlain), "old\n");
+});
+
 test("a challenger writes only to its scratch directory", async () => {
   const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
   const { fauxToolCall } = await import("@earendil-works/pi-ai");
