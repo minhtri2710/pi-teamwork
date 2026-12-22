@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { changedPaths, mayWrite, normalizeOwned, overlaps, ownershipConflicts, porcelainPaths, realPath } from "./ownership.ts";
@@ -46,6 +46,27 @@ test("mayWrite compares real paths: a symlink in an owned directory that points 
     assert.equal(mayWrite(join(repo, "src", "a.ts"), [join(root, "alias", "src/")], scratch), true, "an owned path given through a link resolves too");
     assert.equal(realPath(join(repo, "src", "out", "new", "deep.ts")), join(realpathSync(outside), "new", "deep.ts"));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("mayWrite follows a link whose target has .. after another link to the file a write changes, existing or not", () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "teamwork-hop-")));
+  try {
+    mkdirSync(join(repo, ".git", "x"), { recursive: true });
+    writeFileSync(join(repo, ".git", "probe"), "marker");
+    symlinkSync(join(".git", "x"), join(repo, "dir"));
+    const scratch = join(repo, ".teamwork", "scratch", "w-1");
+    for (const name of ["probe", "absent"]) {
+      const hop = join(repo, `@${name}`);
+      symlinkSync(`dir/../${name}`, hop);
+      assert.equal(mayWrite(hop, [join(repo, name)], scratch), false, name);
+      assert.equal(mayWrite(hop, [join(repo, ".git", name)], scratch), true, name);
+      writeFileSync(hop, "X");
+      assert.equal(readFileSync(join(repo, ".git", name), "utf8"), "X", "the write went where it was judged");
+      assert.equal(existsSync(join(repo, name)), false);
+    }
+    symlinkSync("loop", join(repo, "loop"));
+    assert.equal(realPath(join(repo, "loop", "x")), join(repo, "loop", "x"), "a loop ends");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
 test("porcelainPaths reads a rename's source from the next field, and a rename cut off before its source names only the target", () => {

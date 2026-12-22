@@ -3,9 +3,9 @@ import { defineDoc, defineExtension, hook, ToolResultEntry, ToolTask, type Conve
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync } from "node:fs";
 import { lstat, readFile, readlink } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 /**
@@ -47,13 +47,24 @@ export function ownershipConflicts(tasks: readonly { name: string; owns?: readon
   return conflicts;
 }
 
-/** `path` with every symlink resolved, also a dangling one and in the part that does not exist yet: the nearest existing ancestor's real path with the rest appended. */
-export function realPath(path: string, hops = 0): string {
+/**
+ * `path` with every symlink resolved as the system opens it, also a dangling one and in the part that does not exist yet:
+ * name by name, so a `..` in a link's target leaves the folder reached so far, which `realpathSync` gets wrong after a link.
+ */
+export function realPath(path: string): string {
   const absolute = resolve(path);
-  try { return realpathSync(absolute); } catch { /* missing, dangling or a loop */ }
-  try { if (hops < 40 && lstatSync(absolute).isSymbolicLink()) return realPath(resolve(dirname(absolute), readlinkSync(absolute)), hops + 1); } catch { /* missing */ }
-  const parent = dirname(absolute);
-  return parent === absolute ? absolute : join(realPath(parent, hops), basename(absolute));
+  let real = parse(absolute).root, hops = 0;
+  const names = absolute.slice(real.length).split(sep);
+  while (names.length) {
+    const name = names.shift()!, next = join(real, name);
+    let target: string | undefined;
+    // Past 40 links the system refuses to open the path: a loop stays as it is.
+    if (name && name !== "." && name !== ".." && hops < 40) try { target = readlinkSync(next); hops++; } catch { /* not a link, or missing */ }
+    if (target === undefined) { real = next; continue; }
+    if (isAbsolute(target)) real = parse(target).root;
+    names.unshift(...target.slice(isAbsolute(target) ? real.length : 0).split(sep));
+  }
+  return real;
 }
 
 const within = (path: string, parent: string) => path === parent || path.startsWith(parent.endsWith(sep) ? parent : parent + sep);
