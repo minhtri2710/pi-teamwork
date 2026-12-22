@@ -2,7 +2,6 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
@@ -16,7 +15,7 @@ import { NO_WEAKENING, projectRulesBlock, workerAgentOptions } from "@minhtri271
 import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { fallbackModel, formatLevelsPrompt, isTransientModelError, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, formatLevelsPrompt, isTransientModelError, MODEL_THINKING_LEVELS, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, stringEnum, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
