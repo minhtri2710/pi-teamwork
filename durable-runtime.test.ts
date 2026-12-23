@@ -111,6 +111,27 @@ test("cancel aborts every job at once, so a long tool call holds no other worker
   await closeDurableRuntime(ctx, "pi-teamwork-test");
 });
 
+test("uncommitted work excludes committed changes while reporting staged and unstaged work", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { rm, writeFile } = await import("node:fs/promises");
+  const { launchBaseline, uncommittedWork } = await import("./workflow-launch.ts");
+  const cwd = await ownedRepo(), git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args]);
+  try {
+    await writeFile(agentJoin(cwd, "b.txt"), "preexisting change");
+    const baseline = await launchBaseline(cwd);
+    assert.ok(baseline.baseline);
+    const workflow = { cwd, ...baseline, tasks: [] };
+    await writeFile(agentJoin(cwd, "a.txt"), "committed change");
+    git("add", "a.txt");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "worker commit");
+    assert.deepEqual(await uncommittedWork(workflow), []);
+    await writeFile(agentJoin(cwd, "staged with space.txt"), "staged");
+    git("add", "staged with space.txt");
+    await writeFile(agentJoin(cwd, "b.txt"), "unstaged change during run");
+    assert.deepEqual(await uncommittedWork(workflow), [cwd + ": 2 files changed since the workflow started, uncommitted: b.txt, staged with space.txt"]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("status names a parked approval and the files a stopped worker changed, not those dirty before it started", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");

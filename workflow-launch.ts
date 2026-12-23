@@ -13,7 +13,7 @@ import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { builtInTools, capOutput, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, prunable } from "./workflow-state.ts";
-import { normalizeOwned, ownershipConflicts } from "./ownership.ts";
+import { normalizeOwned, ownershipConflicts, porcelainPaths } from "./ownership.ts";
 import { snapshotTree, MAX_TASKS, type GateTag, type Project } from "./project-runner.ts";
 import { DEFAULT_ROLES, type DrivableRuntime, MAX_CONCURRENCY, MAX_WORKFLOWS, SCRATCH_ONLY, type Task, type WorkParams, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState, peered } from "./workflow-doc.ts";
 import { drive, run } from "./workflow-drive.ts";
@@ -46,23 +46,33 @@ const named = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${pa
 export const launchBaseline = async (cwd: string, signal?: AbortSignal) => { const taken = await snapshotTree(cwd, undefined, signal); return "tree" in taken ? { baseline: taken.tree } : {}; };
 /**
  * What a workflow that did not finish left uncommitted, so a stopped worker's partial work is not lost: in its directory,
- * each file that changed since its launch snapshot (a file dirty before it started counts only if it changed again); in
+ * each still-dirty file that changed since its launch snapshot (pre-existing dirt counts only if it changed again); in
  * each of its tasks' own worktrees, made clean at launch, every uncommitted file.
  */
 export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }, signal?: AbortSignal): Promise<string[]> {
+  const git = async (path: string, args: string[]) => (await run("git", ["--no-optional-locks", "-C", path, ...args], { signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  const dirtyPaths = async (path: string) => porcelainPaths(await git(path, ["status", "--porcelain", "--no-renames", "-uall", "-z"]));
   const main = async () => {
     if (!workflow.baseline) {
-      const dirty = (await run("git", ["-C", workflow.cwd, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+      const dirty = (await dirtyPaths(workflow.cwd).catch(() => [])).length;
       return dirty ? `${workflow.cwd}: ${files(dirty)} uncommitted (no launch snapshot, so changes made before the workflow may be among them)` : undefined;
     }
     const now = await snapshotTree(workflow.cwd, undefined, signal);
     if ("error" in now) return `${workflow.cwd}: uncommitted changes not checked: ${now.error}`;
-    const changed = (await run("git", ["-C", workflow.cwd, "diff", "--name-only", "--no-renames", workflow.baseline, now.tree], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean);
-    return changed.length ? `${workflow.cwd}: ${files(changed.length)} changed since the workflow started, uncommitted: ${named(changed)}` : undefined;
+    try {
+      const [difference, dirty] = await Promise.all([
+        git(workflow.cwd, ["diff", "--name-only", "--no-renames", "--no-relative", "-z", workflow.baseline, now.tree]),
+        dirtyPaths(workflow.cwd),
+      ]);
+      const pending = new Set(dirty), changed = difference.split("\0").filter((path) => pending.has(path));
+      return changed.length ? `${workflow.cwd}: ${files(changed.length)} changed since the workflow started, uncommitted: ${named(changed)}` : undefined;
+    } catch {
+      return `${workflow.cwd}: uncommitted changes not checked: Git could not compare the launch snapshot and current status`;
+    }
   };
   const trees = [...new Set(workflow.tasks.flatMap((task) => task.branch && task.cwd ? [task.cwd] : []))];
   const lines = await Promise.all([main(), ...trees.map(async (path) => {
-    const dirty = (await run("git", ["-C", path, "status", "--porcelain"], { signal }).catch(() => ({ stdout: "" }))).stdout.split("\n").filter(Boolean).length;
+    const dirty = (await dirtyPaths(path).catch(() => [])).length;
     return dirty ? `${path}: ${files(dirty)} uncommitted in the task's worktree` : undefined;
   })]);
   return lines.filter((line) => line !== undefined);
