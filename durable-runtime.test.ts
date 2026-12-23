@@ -8,7 +8,8 @@ import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minh
 import { onModelFallback, registerLevelsProvider, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
 import { tmpdir as agentTmp } from "node:os";
-import { join as agentJoin } from "node:path";
+import { dirname, join as agentJoin, relative } from "node:path";
+import { artifactPath } from "./project-runner.ts";
 import { MODE_RULES } from "./project.ts";
 
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
@@ -977,20 +978,20 @@ test("a worker of a parallel workflow messages a running peer; an unknown peer, 
 });
 
 /** A session whose cwd is a fresh git repository, with teamwork's tools, commands and sent user messages, and `select` and `editor` as the UI answers them (no UI when `select` is omitted). */
-async function projectSession(select?: (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined) {
+async function projectSession(select?: (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => Promise<string | undefined>, editor: (title: string) => Promise<string | undefined> = async () => undefined, cwd?: string) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
-  const repo = await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
-  execFileSync("git", ["init", "-q", repo]);
+  const repo = cwd ?? await mkdtemp(agentJoin(tmpdir(), "teamwork-project-"));
+  if (!cwd) execFileSync("git", ["init", "-q", repo]);
   const tools: Record<string, any> = {}, commands: Record<string, any> = {}, on: Record<string, Function> = {}, sent: { content: string; options: unknown }[] = [], notes: string[] = [], titles: string[] = [], selectOpts: ({ signal?: AbortSignal; blockedKind?: string } | undefined)[] = [];
   teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendUserMessage: (content: string, options: unknown) => sent.push({ content, options }) } as any);
   const ui = { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {}, select: async (title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: string }) => { titles.push(title); selectOpts.push(opts); return await select!(title, options, opts); }, editor: async (title: string) => { titles.push(title); return await editor(title); } };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, hasUI: select !== undefined, ui };
   const propose = (over: object = {}, signal?: AbortSignal) => tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...over }, signal, undefined, ctx);
   const projects = async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects ?? [];
-  const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
+  const close = async () => { await on.session_shutdown({ reason: "quit" }, ctx); if (!cwd) await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); };
   return { repo, tools, commands, sent, notes, titles, selectOpts, ctx, propose, projects, close };
 }
 
@@ -1000,12 +1001,12 @@ test("propose writes request.md and a scratch directory, and excludes .teamwork/
   const session = await projectSession();
   try {
     const first = await session.propose();
-    const request = await readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "request.md"), "utf8");
-    assert.equal(first.details.requestPath, agentJoin(session.repo, ".teamwork", "sum-cli", "request.md"));
+    const request = await readFile(first.details.requestPath, "utf8");
+    assert.match(relative(session.repo, first.details.requestPath), /^\.teamwork\/[a-f0-9]+\/sum-cli\/request\.md$/);
     assert.match(request, /^\| R1 \| sums integers \| tests \| node --test \|$/m);
     assert.match(request, /^## Integrity mode: demo$/m);
     assert.match(request, /^## Execution path: general$/m);
-    assert.ok((await stat(agentJoin(session.repo, ".teamwork", "sum-cli", "scratch"))).isDirectory());
+    assert.ok((await stat(agentJoin(dirname(first.details.requestPath), "scratch"))).isDirectory());
     await session.propose({ objective: "Print the sum, revised" });
     const exclude = await readFile(agentJoin(session.repo, ".git", "info", "exclude"), "utf8");
     assert.equal(exclude.split("\n").filter((line) => line === ".teamwork/").length, 1);
@@ -1031,7 +1032,7 @@ test("without UI a proposal stays a draft until /teamwork approve, and an approv
     await session.commands.teamwork.handler("projects", session.ctx);
     assert.equal(session.notes.at(-1), `sum-cli · approved · demo · 2 requirements · ${project.requestPath}`);
     await session.commands.teamwork.handler("status", session.ctx);
-    assert.equal(session.notes.at(-1), "◆ sum-cli · approved · demo\n\nMilestones\n  ○ no plan yet\n\nFiles\n  .teamwork/sum-cli/{request,plan,progress}.md\n\nRecent traces:\nNo telemetry: a session without a directory records none.");
+    assert.equal(session.notes.at(-1), "◆ sum-cli · approved · demo\n\nMilestones\n  ○ no plan yet\n\nFiles\n  " + relative(session.repo, dirname(project.requestPath)) + "/{request,plan,progress}.md\n\nRecent traces:\nNo telemetry: a session without a directory records none.");
     await assert.rejects(session.propose(), /already approved/);
     await session.commands.teamwork.handler("approve nothere", session.ctx);
     assert.match(session.notes.at(-1)!, /Unknown teamwork project nothere/);
@@ -1055,6 +1056,37 @@ test("with UI the request is shown for approval: Approve approves it, a cancelle
     assert.match(title, /^\| R2 \| rejects non-integers with exit 2 \| tests \| node --test \|$/m, "the whole request, line by line");
     assert.equal(session.selectOpts.at(-1)?.blockedKind, "permission");
   } finally { await session.close(); }
+});
+
+test("project files are session-scoped even when both projects have the same name and repository", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const first = await projectSession();
+  const second = await projectSession(undefined, undefined, first.repo);
+  try {
+    const a = await first.propose({ objective: "Import recipes" });
+    await first.commands.teamwork.handler("approve sum-cli", first.ctx);
+    const b = await second.propose({ objective: "Export recipes" });
+    assert.notEqual(a.details.requestPath, b.details.requestPath);
+    assert.match(await readFile(a.details.requestPath, "utf8"), /Objective:\*\* Import recipes/);
+    assert.match(await readFile(b.details.requestPath, "utf8"), /Objective:\*\* Export recipes/);
+  } finally { await second.close(); await first.close(); }
+});
+
+test("approval refuses a dialog if the draft it displayed was replaced", async () => {
+  let approve!: (choice: string) => void, opened!: () => void;
+  const shown = new Promise<void>((resolve) => { opened = resolve; });
+  const choice = new Promise<string>((resolve) => { approve = resolve; });
+  const session = await projectSession(async (title) => { if (!title.includes("Import recipes")) return undefined; opened(); return await choice; });
+  try {
+    const old = session.propose({ objective: "Import recipes" });
+    await shown;
+    await session.propose({ objective: "Export recipes" });
+    approve("Approve");
+    await assert.rejects(old, /draft changed while awaiting approval/);
+    const [project] = await session.projects();
+    assert.equal(project.status, "draft");
+    assert.equal(project.brief.objective, "Export recipes");
+  } finally { approve("Approve"); await session.close(); }
 });
 
 test("teamwork_project forwards signal and blockedKind: permission to approval select", async () => {
@@ -1405,7 +1437,7 @@ test("an approved project runs: its orchestrator plans, delegates, gets the repo
     const firstContext = JSON.stringify((await (await session.runtime.harness.conversation(first as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages);
     assert.match(firstContext, new RegExp(`\\[teamwork report\\] Workflow ${workflow.id} \\(single\\) done[\\s\\S]*worker wrote sum\\.js`), "the delegated workflow's report reached its orchestrator");
     assert.doesNotMatch(JSON.stringify((await (await session.runtime.harness.conversation(second as any, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages), /worker wrote sum\.js/, "the next orchestrator starts from the artifacts alone");
-    const base = agentJoin(session.repo, ".teamwork", "sum-cli");
+    const base = dirname((await session.project()).requestPath);
     assert.match(await readFile(agentJoin(base, "plan.md"), "utf8"), /^\| M1 \| Sum \| sum\.js sums its integer arguments \| R1 \| done \|$/m);
     // progress.md is written after the commit that ends the project.
     await session.until("the Done section", async () => (await readFile(agentJoin(base, "progress.md"), "utf8")).includes("## Done"));
@@ -1462,7 +1494,7 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
     assert.ok(state.jobs.every((job) => job.status !== "running"), "the worker was aborted");
     const live = await session.runtime.harness.inspect(BACKGROUND_CONTEXT);
     assert.equal(live.tasks.filter(({ record }) => record.state.status === "running").length, 0, "the orchestrator runs nothing");
-    const base = agentJoin(session.repo, ".teamwork", "sum-cli");
+    const base = dirname((await session.project()).requestPath);
     assert.match(await readFile(agentJoin(base, "progress.md"), "utf8"), /## Stopped/);
     assert.match(await readFile(agentJoin(base, "request.md"), "utf8"), /^# sum-cli$/m);
     assert.match(await readFile(agentJoin(base, "plan.md"), "utf8"), /\| M1 \| Sum \|/);
@@ -1497,7 +1529,7 @@ test("an orchestrator blocks on what only the user can grant, and /teamwork resu
     await session.until("the block", async () => (await session.project()).status === "blocked");
     const blocked = await session.project(), second = blocked.orchestrator!.conversationId, m1 = blocked.milestones![0];
     assert.deepEqual([blocked.current, m1.status, blocked.blocker], ["M2", "done", { reason: "cargo fetch failed: the sandbox denies network", needs: "approve fetching the crates Cargo.lock pins" }]);
-    const progress = agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md");
+    const progress = artifactPath(await session.project(), "progress.md");
     await session.until("the Blocked section", async () => (await readFile(progress, "utf8")).includes("## Blocked"));
     assert.match(await readFile(progress, "utf8"), /## M1: Sum[\s\S]*## Blocked[\s\S]*Needs: approve fetching the crates Cargo\.lock pins[\s\S]*\/teamwork resume sum-cli \[note\]/);
     await session.until("the blocked follow-up", async () => session.sent.some((item) => /is blocked and waits for you/.test(item.message.content)));
@@ -1547,7 +1579,7 @@ test("/teamwork resume brings back a project that failed its last gate round at 
     assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
     assert.deepEqual(m2.gates!.map((round) => [round.round, round.success ?? false, round.pass]), [[1, false, false], [2, false, false], [3, false, false], [4, false, true], [4, true, true]]);
     assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /It had failed: M2 failed its gates in round 3[\s\S]*the error path is covered now[\s\S]*M2 gets 3 more gate rounds/);
-    const progress = agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md");
+    const progress = artifactPath(await session.project(), "progress.md");
     await session.until("the Done section", async () => (await readFile(progress, "utf8")).includes("## Done"));
     assert.match(await readFile(progress, "utf8"), /- Round 3\/6 gates [^\n]*FAIL: critic REVISE[\s\S]*- Round 4\/6 gates [^\n]*PASS/);
   } finally { await session.close(); }
@@ -1678,8 +1710,8 @@ test("an iterative project runs as one milestone M1 the runtime writes: project_
     assert.match(instructions, /The runtime wrote the plan: the Iterative coding path does not decompose the task/);
     assert.match(instructions, /parallel workflows are refused/);
     // plan.md is written after the commit that ends the project.
-    await session.until("plan.md shows M1 done", async () => /\| done \|$/m.test(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8")));
-    assert.match(await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "plan.md"), "utf8"), /^\| M1 \| Print the sum of integer arguments \| Print the sum of integer arguments \| R1, R2 \| done \|$/m);
+    await session.until("plan.md shows M1 done", async () => /\| done \|$/m.test(await (await import("node:fs/promises")).readFile(artifactPath(await session.project(), "plan.md"), "utf8")));
+    assert.match(await (await import("node:fs/promises")).readFile(artifactPath(await session.project(), "plan.md"), "utf8"), /^\| M1 \| Print the sum of integer arguments \| Print the sum of integer arguments \| R1, R2 \| done \|$/m);
   } finally { await session.close(); }
 });
 
@@ -1689,7 +1721,7 @@ test("a review project: reviewers critique in parallel, the synthesizer owns onl
     const last = context.messages.at(-1), text = lastText(context), task = JSON.stringify(context.messages.find((message: any) => message.role === "user"));
     if (!isOrchestrator(context)) {
       if (gateOf(context)) return await turn(PASSING[gateOf(context)!]);
-      if (task.includes("Synthesize")) return last.role === "user" ? await turn("write", { path: ".teamwork/sum-cli/review.md", content: "# Review\n\n## Correctness\n- \"sums\" (line 3): ignores negatives\n" }) : await turn("wrote review.md");
+      if (task.includes("Synthesize")) return last.role === "user" ? await turn("write", { path: artifactPath(await session.project(), "review.md"), content: "# Review\n\n## Correctness\n- \"sums\" (line 3): ignores negatives\n" }) : await turn("wrote review.md");
       return await turn("Correctness: \"sums\" at line 3 ignores negatives.");
     }
     if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "Review", goal: "review.md critiques DESIGN.md", requirements: ["R1", "R2"] }] });
@@ -1702,11 +1734,11 @@ test("a review project: reviewers critique in parallel, the synthesizer owns onl
   try {
     await session.commands.teamwork.handler("approve sum-cli", session.ctx);
     await session.until("the project's end", async () => (await session.project()).status === "done");
-    const state = await session.state(), review = agentJoin(session.repo, ".teamwork", "sum-cli", "review.md");
+    const state = await session.state(), review = artifactPath(await session.project(), "review.md");
     assert.match(await readFile(review, "utf8"), /^## Correctness\n- "sums" \(line 3\): ignores negatives$/m);
     const [reviewers, synthesizer] = state.workflows.filter((item) => !item.gate);
     assert.deepEqual([reviewers.mode, reviewers.tasks.map((task) => task.role)], ["parallel", ["reviewer", "reviewer"]]);
-    assert.deepEqual(synthesizer.tasks.map((task) => [task.role, task.owns]), [["synthesizer", [".teamwork/sum-cli/review.md"]]], "the synthesizer owns review.md alone, whatever owns it was given");
+    assert.deepEqual(synthesizer.tasks.map((task) => [task.role, task.owns]), [["synthesizer", [relative(session.repo, artifactPath(await session.project(), "review.md"))]]], "the synthesizer owns review.md alone, whatever owns it was given");
     const gates = state.workflows.filter((item) => item.gate);
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => task.role)), [["critic", "auditor"], ["auditor"]], "no challenger: no code is under test");
     for (const task of [...gates[0].tasks, gates[1].tasks[0]]) assert.ok(task.task.includes(`The project delivers ${review}`), `the ${task.role} is told where review.md is`);
@@ -1721,7 +1753,7 @@ test("a math project: a prover without owns owns proof.md, the verifier gates fi
   const session = await runnerSession(async (context: any) => {
     const last = context.messages.at(-1), text = lastText(context), gate = gateOf(context);
     if (gate) return await turn(gate === "verifier" && !/round 2 of/.test(JSON.stringify(context.messages)) ? "Step 3 does not follow: n = 0 is not covered.\nSUMMARY: step 3 does not cover n = 0\nVERDICT: FAIL" : PASSING[gate]);
-    if (!isOrchestrator(context)) return last.role === "user" ? await turn("write", { path: ".teamwork/sum-cli/proof.md", content: "# Proof\n1. Base case n = 1.\n2. Induction step.\n" }) : await turn("wrote proof.md");
+    if (!isOrchestrator(context)) return last.role === "user" ? await turn("write", { path: artifactPath(await session.project(), "proof.md"), content: "# Proof\n1. Base case n = 1.\n2. Induction step.\n" }) : await turn("wrote proof.md");
     if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: [{ id: "M1", title: "Proof", goal: "proof.md proves the statement", requirements: ["R1", "R2"] }] });
     if (last.role === "toolResult" && last.toolName === "project_plan") return await turn("project_delegate", { mode: "single", tasks: [{ role: "prover", task: "Prove it by induction" }] });
     if (last.role === "toolResult" && last.toolName === "project_delegate") return await turn("waiting for the report");
@@ -1732,9 +1764,9 @@ test("a math project: a prover without owns owns proof.md, the verifier gates fi
   try {
     await session.commands.teamwork.handler("approve sum-cli", session.ctx);
     await session.until("the project's end", async () => (await session.project()).status === "done");
-    const state = await session.state(), proof = agentJoin(session.repo, ".teamwork", "sum-cli", "proof.md");
+    const state = await session.state(), proof = artifactPath(await session.project(), "proof.md");
     assert.match(await readFile(proof, "utf8"), /^2\. Induction step\.$/m);
-    assert.deepEqual(state.workflows.filter((item) => !item.gate).map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["prover", [".teamwork/sum-cli/proof.md"]]]]);
+    assert.deepEqual(state.workflows.filter((item) => !item.gate).map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["prover", [relative(session.repo, artifactPath(await session.project(), "proof.md"))]]]]);
     const gates = state.workflows.filter((item) => item.gate && !item.gate.success);
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["verifier", []], ["critic", undefined], ["auditor", undefined]], [["verifier", []]]], "the verifier writes only to its scratch directory, and round 2 re-runs only it");
     assert.deepEqual((await session.project()).milestones![0].gates!.map((round) => [round.round, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")]), [[1, false, "verifier FAIL, critic APPROVE, auditor PASS"], [2, true, "verifier PASS"], [2, true, "auditor PASS"]]);
@@ -1783,7 +1815,7 @@ test("a math-large tournament: 4 provers write candidates in scratch, judges nar
     assert.match(judges[0].tasks[0].task, /- prover-4: [^\n]*proof\.md\n\n[\s\S]*RANKING: prover-1 > prover-2 > prover-3 > prover-4/);
     assert.doesNotMatch(judges[1].tasks[0].task, /prover-2|prover-4/, "later judges see only the survivors");
     const writer = state.workflows.filter((item) => !item.gate).at(-1)!;
-    assert.deepEqual(writer.tasks.map((task) => [task.role, task.owns]), [["prover", [".teamwork/sum-cli/proof.md"]]]);
+    assert.deepEqual(writer.tasks.map((task) => [task.role, task.owns]), [["prover", [relative(session.repo, artifactPath(await session.project(), "proof.md"))]]]);
     const gates = state.workflows.filter((item) => item.gate);
     assert.deepEqual(gates.map((item) => item.tasks.map((task) => task.role)), [["verifier", "critic", "auditor"], ["auditor"]]);
     for (const task of [...gates[0].tasks, gates[1].tasks[0]]) assert.match(task.task, /the proof of the tournament's winner, prover-1, whose candidate is \S+proof\.md\./);
@@ -1818,7 +1850,7 @@ async function gateSession(answer: (gate: string, round: number) => any) {
     return await turn("nothing to do");
   });
   await session.commands.teamwork.handler("approve sum-cli", session.ctx);
-  return { ...session, seen, progress: async () => await (await import("node:fs/promises")).readFile(agentJoin(session.repo, ".teamwork", "sum-cli", "progress.md"), "utf8"), rounds: async () => (await session.project()).milestones![0].gates!.map((round) => `${round.round}${round.success ? " success" : ""} ${round.pass ? "PASS" : "FAIL"}: ${round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")}`) };
+  return { ...session, seen, progress: async () => await (await import("node:fs/promises")).readFile(artifactPath(await session.project(), "progress.md"), "utf8"), rounds: async () => (await session.project()).milestones![0].gates!.map((round) => `${round.round}${round.success ? " success" : ""} ${round.pass ? "PASS" : "FAIL"}: ${round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")}`) };
 }
 /** Waits for the project to end and for progress.md to show it: the file is written after the commit that ends it. */
 const ending = async (session: Awaited<ReturnType<typeof gateSession>>) => { await session.until("the project's end", async () => (await session.project()).status !== "running"); await session.until("the final progress.md", async () => /^## (Done|Failed)$/m.test(await session.progress())); };

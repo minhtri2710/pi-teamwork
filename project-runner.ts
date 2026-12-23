@@ -5,6 +5,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -92,6 +93,8 @@ export type RunnerDeps = {
 export type ProjectRunner = ReturnType<typeof createProjectRunner>;
 
 export const REPORT_PREFIX = "[teamwork report] ";
+/** A project name is unique within a session, not within a repository. */
+export const projectKey = (sessionId: string, name: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 24) + "/" + name;
 export const artifactPath = (project: Pick<Project, "requestPath">, file: "plan.md" | "progress.md" | "review.md" | "proof.md") => join(dirname(project.requestPath), file);
 /** The candidates still in a tournament: the last settled round's survivors, else every candidate. */
 export const survivors = (tournament: Readonly<Tournament>) => tournament.rounds.findLast((round) => round.status === "done")?.survivors ?? tournament.candidates.map((candidate) => candidate.id);
@@ -726,7 +729,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const { project, milestone, round } = submit((await snapshot(runtime))!), gates: readonly string[] = PATHS[project.brief.path].gates;
         const stray = Object.keys(choice.gateLevels ?? {}).filter((key) => key !== "success" && !gates.includes(key));
         if (stray.length) throw new Error(`gateLevels names ${stray.join(", ")}, not a gate of the ${PATHS[project.brief.path].label} path; its gates are ${gates.join(", ")}, and success is the Success Auditor`);
-        const submitted = { ...milestone, summary, evidence }, taken = await snapshotTree(project.cwd, snapshotRef(project.name, milestone.id, round));
+        const submitted = { ...milestone, summary, evidence }, taken = await snapshotTree(project.cwd, snapshotRef(projectKey(runtime.sessionId, project.name), milestone.id, round));
         await deps.delegate(runtime, project, caller, { mode: "parallel", tasks: gateTasks(project, submitted, round, taken, choice) }, (state) => {
           const current = submit(state);
           if (current.milestone.id !== milestone.id || current.round !== round) throw new Error(`Milestone ${milestone.id} changed while it was submitted; submit again`);

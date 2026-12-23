@@ -61,7 +61,7 @@ After `/teamwork <goal>`, Pi asks about:
 
 If the work needs building, testing or outside tools, Pi first looks at what your computer has. It then asks for missing permissions together with the other questions.
 
-The answers become `.teamwork/<name>/request.md` in your folder. **Approve** starts the project on the model you have selected. **Revise** opens an editor for your changes, and Pi proposes the request again. If you close the dialog, or Pi has no screen, the project stays a draft until you run `/teamwork approve <name>`.
+The answers become `.teamwork/<session>/<name>/request.md` in your folder. Each Pi session has its own directory so projects with the same name do not share files. **Approve** starts the project on the model you have selected. **Revise** opens an editor for your changes, and Pi proposes the request again. If you close the dialog, or Pi has no screen, the project stays a draft until you run `/teamwork approve <name>`. An approval dialog for a draft that has since changed is refused; review the latest request before approving it.
 
 ### Shortcuts you can rule out
 
@@ -81,15 +81,15 @@ Pi picks the kind from your goal and names it during the questions, so you can c
 | --- | --- | --- |
 | `general` | Most software work and research | Several milestones; workers can run at the same time |
 | `iterative` | One small, contained change | One milestone, and one writing task per workflow |
-| `review` | A paper, proposal or design document | Writes `.teamwork/<name>/review.md` |
-| `math` | A proof or a bound | Writes `.teamwork/<name>/proof.md` |
+| `review` | A paper, proposal or design document | Writes `.teamwork/<session>/<name>/review.md` |
+| `math` | A proof or a bound | Writes `.teamwork/<session>/<name>/proof.md` |
 | `math-large` | A hard proof, only when you ask for a very large team | Several provers compete and judges keep the best half each round, for up to three rounds per milestone |
 
 ## How a project runs
 
 The orchestrator writes a plan of 1 to 12 milestones that together cover every requirement. It works on one milestone at a time, with one workflow running at a time. It is told to verify what workers report.
 
-When a milestone passes, a fresh orchestrator takes the next one. It starts from the files in `.teamwork/<name>/`:
+When a milestone passes, a fresh orchestrator takes the next one. It starts from the files in `.teamwork/<session>/<name>/`:
 
 - `request.md`: what you approved;
 - `plan.md`: the milestones;

@@ -4,8 +4,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { defineSignal, type CompactionSettings, type ConversationId, type EntryId, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
@@ -26,7 +27,7 @@ import { openTeamworkPane } from "./pane.ts";
 import { createGatesExtension, GATE_PREFIX } from "./gates.ts";
 import { createOwnershipExtension } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectProgress, REPORT_PREFIX, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
 import { paneSource, sessionStates, stateForSession, statusView, stopStatusOf, syncWidget, workflowStatus } from "./workflow-view.ts";
 import { DEFAULT_ROLES, type DrivableRuntime, type Task, WorkSchema, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState } from "./workflow-doc.ts";
 import { delegate, launch, launchBaseline, prepareWorkflow, reportOf, uncommittedWork, withDirty } from "./workflow-launch.ts";
@@ -40,7 +41,7 @@ const TranscriptSchema = Type.Object({ jobId: Type.String({ minLength: 1, maxLen
 const StatusSchema = Type.Object({ workflowId: Type.Optional(Type.String({ description: "One workflow; omitted: every workflow still running, else the latest" })) });
 const ProjectSchema = Type.Object({
   action: Type.Literal("propose"),
-  name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "Slug of a-z, 0-9 and -, at most 48 characters; names .teamwork/<name>/" }),
+  name: Type.String({ pattern: "^[a-z0-9-]{1,48}$", description: "Slug of a-z, 0-9 and -, at most 48 characters; names .teamwork/<session>/<name>/" }),
   objective: Type.String({ minLength: 1, maxLength: 4000 }),
   purpose: stringEnum(PURPOSES),
   audience: Type.String({ minLength: 1, maxLength: 1000 }),
@@ -147,15 +148,22 @@ const requirementCount = (project: Readonly<Project>) => `${project.brief.requir
  * Approves a draft and starts its Project Orchestrator on the session's model, thinking level and worker settings, stored
  * on the project. Without a selected model it stays approved, not started, and approving it again with one starts it.
  */
-async function approveProject(runtime: DrivableRuntime, name: string, env: Pick<WorkflowEnv, "model" | "thinkingLevel" | "settings">) {
-  const approved = await runtime.harness.commit(async (tx) => {
+async function approveProject(runtime: DrivableRuntime, name: string, env: Pick<WorkflowEnv, "model" | "thinkingLevel" | "settings">, shown?: string) {
+  const current = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects?.find((item) => item.name === name);
+  if (!current) throw new Error("Unknown teamwork project " + name);
+  const approved = await withFileMutationQueue(current.requestPath, () => runtime.harness.commit(async (tx) => {
     const project = (await tx.doc(Workflows)).projects?.find((item) => item.name === name);
-    if (!project) throw new Error(`Unknown teamwork project ${name}`);
+    if (!project) throw new Error("Unknown teamwork project " + name);
+    const request = requestMarkdown(project.brief, project.mode);
+    if (shown !== undefined && shown !== request) throw new Error("The project draft changed while awaiting approval; review the latest request");
+    if (project.status === "draft" || project.status === "approved") {
+      if (await readFile(project.requestPath, "utf8").catch(() => undefined) !== request) throw new Error("The project request file does not match the draft; propose it again before approval");
+    }
     const already = project.status !== "draft";
     if (!already) { project.status = "approved"; project.approvedAt = Date.now(); }
     if (project.status === "approved" && !project.orchestrator && env.model) Object.assign(project, { model: { provider: env.model.provider, modelId: env.model.id }, thinking: env.thinkingLevel ?? "medium", settings: env.settings });
     return { requestPath: project.requestPath, already, status: project.status };
-  }, BACKGROUND_CONTEXT);
+  }, BACKGROUND_CONTEXT));
   const started = await runtime.projects!.start(runtime, name);
   return { ...approved, started, status: started ? "running" as const : approved.status };
 }
@@ -176,7 +184,7 @@ ${goal}
    Ask a further round only for what is still unclear. Specify what, not how: record the outcomes the user wants, not a design or an implementation.
    Choose the execution path from the goal's signals and name it in the interview, so the user can correct it:
 ${EXECUTION_PATHS.map((path) => `   - ${path}, ${PATHS[path].label}: ${PATHS[path].bestFor}. Chosen by ${PATHS[path].signal}.`).join("\n")}
-2. Call teamwork_project with action "propose": a short slug name, the objective, purpose, audience, the execution path, requirements R1, R2, ... each with its check, the acceptance criteria and the ruled-out shortcuts. It writes .teamwork/<name>/request.md and asks the user to approve it.
+2. Call teamwork_project with action "propose": a short slug name, the objective, purpose, audience, the execution path, requirements R1, R2, ... each with its check, the acceptance criteria and the ruled-out shortcuts. It writes .teamwork/<session>/<name>/request.md and asks the user to approve it.
 3. When the user revises the proposal, the tool result carries the changes they typed: apply them and propose again. When it says they gave none, ask in chat what to change, then propose again. Stop once the project is approved or left as a draft.`;
 export default function (pi: ExtensionAPI) {
   // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
@@ -309,7 +317,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({ ...TOOL_EXPOSURE,
-    name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, outputSchema: ProjectOutputSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
+    name: "teamwork_project", label: "Teamwork Project", description: "Propose the project a /teamwork scoping interview settled on: writes .teamwork/<session>/<name>/request.md (requirements each with a check, acceptance criteria, the integrity mode set by the ruled-out shortcuts) and asks the user to approve it. Proposing again replaces the draft of that name.", parameters: ProjectSchema, outputSchema: ProjectOutputSchema, prepareArguments: parseJsonStringArguments(ProjectSchema),
     promptGuidelines: ["Call teamwork_project propose only after the /teamwork scoping interview, with what the user answered. Specify what, not how: requirements, checks and acceptance criteria state outcomes, not a design."],
     async execute(_id, params, signal, _onUpdate, ctx: ExtensionToolContext) {
       signal?.throwIfAborted();
@@ -317,18 +325,19 @@ export default function (pi: ExtensionAPI) {
       const errors = validateBrief(brief);
       if (errors.length) throw new Error(`Invalid project brief:\n${errors.join("\n")}`);
       const runtime = await openRuntime(ctx);
-      const refuse = (state: Readonly<WorkflowsState> | undefined) => { const taken = state?.projects?.find((item) => item.name === brief.name && item.status !== "draft"); if (taken) throw new Error(`Teamwork project ${brief.name} is already ${taken.status}; propose another name`); };
-      refuse(await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT));
-      const mode = integrityMode(brief.ruledOut), markdown = requestMarkdown(brief, mode), base = join(ctx.cwd, ".teamwork", brief.name), requestPath = join(base, "request.md");
-      await mkdir(join(base, "scratch"), { recursive: true });
-      await withFileMutationQueue(requestPath, () => writeFile(requestPath, markdown));
+      const mode = integrityMode(brief.ruledOut), markdown = requestMarkdown(brief, mode);
+      const base = join(ctx.cwd, ".teamwork", projectKey(runtime.sessionId, brief.name)), requestPath = join(base, "request.md");
       await excludeTeamwork(ctx.cwd, signal);
-      await runtime.harness.commit(async (tx) => {
+      await withFileMutationQueue(requestPath, () => runtime.harness.commit(async (tx) => {
         const state = await tx.doc(Workflows);
-        refuse(state);
+        const taken = state.projects?.find((item) => item.name === brief.name && item.status !== "draft");
+        if (taken) throw new Error("Teamwork project " + brief.name + " is already " + taken.status + "; propose another name");
+        signal?.throwIfAborted();
+        await mkdir(join(base, "scratch"), { recursive: true });
+        writeFileAtomic(requestPath, markdown, 0o666);
         const project: Project = { name: brief.name, cwd: ctx.cwd, brief, mode, status: "draft", requestPath, createdAt: Date.now() };
         state.projects = [...(state.projects ?? []).filter((item) => item.name !== brief.name), project];
-      }, BACKGROUND_CONTEXT);
+      }, BACKGROUND_CONTEXT));
       const details = { name: brief.name, mode, requestPath };
       const done = (text: string, status: string, changes?: string) => {
         const structured = { ...details, status, ...(changes ? { changes } : {}) };
@@ -338,7 +347,7 @@ export default function (pi: ExtensionAPI) {
       // The selector's title is wrapped, not cut, so the whole request shows above the choice.
       const choice = await ctx.ui.select(`Approve teamwork project ${brief.name}?\n\n${plain(markdown)}`, ["Approve", "Revise"], { signal, blockedKind: "permission" });
       if (choice === "Approve") {
-        const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) });
+        const approved = await approveProject(runtime, brief.name, { model: ctx.model, thinkingLevel: ctx.thinkingLevel, settings: workerSettings(pi) }, markdown);
         return done(approved.started ? `The user approved project ${brief.name} (integrity mode ${mode}); its request is ${requestPath}. A Project Orchestrator now runs it in the background and reports each milestone here; do not implement it yourself. /teamwork status shows its progress, /teamwork stop ${brief.name} stops it.` : `The user approved project ${brief.name}, but it did not start: select a Pi model, then run /teamwork approve ${brief.name}.`, approved.status);
       }
       const changes = choice === "Revise" ? (await ctx.ui.editor(`What should change in project ${brief.name}?`))?.trim() : undefined;
