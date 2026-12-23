@@ -2239,10 +2239,12 @@ test("reopening a project repairs its plan and progress before announcing comple
   const progress = artifactPath(project, "progress.md"), plan = artifactPath(project, "plan.md");
   let notice!: (value: { progress: string; plan: string }) => void;
   const complete = new Promise<{ progress: string; plan: string }>((resolve) => { notice = resolve; });
-  teamwork({ registerTool() {}, registerCommand() {}, on: (name: string, fn: Function) => { hooks[name] = fn; }, getSettings: () => ({}), sendMessage: (message: { content: string }) => {
+  // Pi loads the extension anew for each session it opens; a quit of the last session retires the instance before.
+  const load = () => teamwork({ registerTool() {}, registerCommand() {}, on: (name: string, fn: Function) => { hooks[name] = fn; }, getSettings: () => ({}), sendMessage: (message: { content: string }) => {
     if (message.content.includes("is done: all 1 milestones are complete")) notice({ progress: readFileSync(progress, "utf8"), plan: readFileSync(plan, "utf8") });
   } } as any);
   try {
+    load();
     await mkdir(dirname(project.requestPath), { recursive: true });
     await writeProjectArtifacts(project);
     const before = await getDurableRuntime(ctx, "pi-teamwork");
@@ -2252,6 +2254,7 @@ test("reopening a project repairs its plan and progress before announcing comple
     }, BACKGROUND_CONTEXT);
     assert.match(await readFile(progress, "utf8"), /No milestone is done yet/);
     await hooks.session_shutdown({ reason: "quit" }, ctx);
+    load();
     hooks.session_start({ reason: "startup" }, ctx);
     const atNotice = await complete;
     assert.match(atNotice.progress, /## Done\n\nAll 1 milestones are done/);
