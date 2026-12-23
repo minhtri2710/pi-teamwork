@@ -10,6 +10,20 @@ test("normalizeOwned keeps repo-relative files and directories, and refuses esca
   for (const path of ["../a", "src/../../a", "/etc/passwd", "/repo", ".", "src/*.ts", "a?.txt", "{a,b}", "[ab].ts"]) assert.throws(() => normalizeOwned("/repo", [path]), /owns/, path);
 });
 
+test("ownershipConflicts respects the case sensitivity of the target volume", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ownership-"));
+  try {
+    writeFileSync(join(dir, "Probe"), "");
+    const clashes = ownershipConflicts(dir, [{ name: "a", owns: ["Config.txt"] }, { name: "b", owns: ["config.txt"] }]);
+    const insensitive = existsSync(join(dir, "probe"));
+    assert.equal(clashes.length, Number(insensitive));
+    const owner = join(dir, "Config.txt"), alias = join(dir, "config.txt");
+    assert.equal(mayWrite(alias, [owner], join(dir, "scratch")), insensitive);
+    writeFileSync(owner, "");
+    assert.equal(mayWrite(alias, [owner], join(dir, "scratch")), insensitive);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("ownershipConflicts names each overlapping pair once, with the paths that overlap", () => {
   assert.deepEqual(ownershipConflicts("/repo", [{ name: "worker-1", owns: ["src/"] }, { name: "worker-2", owns: ["docs/", "src/a.ts"] }, { name: "explorer-3" }, { name: "worker-4", owns: ["b.txt"] }]), [{ a: "worker-1", b: "worker-2", pathA: "src/", pathB: "src/a.ts" }]);
   assert.deepEqual(ownershipConflicts("/repo", [{ name: "a", owns: ["x/"] }, { name: "b", owns: ["x2/a.ts"] }]), []);

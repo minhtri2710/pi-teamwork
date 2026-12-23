@@ -3,7 +3,7 @@ import { defineDoc, defineExtension, hook, ToolResultEntry, ToolTask, type Conve
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { lstat, readFile, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -61,7 +61,43 @@ export function realPath(path: string): string {
   return real;
 }
 
-const within = (path: string, parent: string) => path === parent || path.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+/** Infer lookup behavior without creating a probe. Stay on the same device when looking at parents. */
+function ignoresCase(directory: string): boolean {
+  let device: number | undefined;
+  for (let dir = directory;; dir = dirname(dir)) {
+    try {
+      const stat = statSync(dir);
+      if (device !== undefined && stat.dev !== device) return false;
+      device ??= stat.dev;
+      const entries = new Set(readdirSync(dir));
+      for (const name of entries) {
+        const alternate = name.replace(/[a-zA-Z]/, (letter) => letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase());
+        if (alternate === name) continue;
+        if (entries.has(alternate)) return false;
+        const other = lstatSync(join(dir, alternate), { throwIfNoEntry: false });
+        const original = lstatSync(join(dir, name), { throwIfNoEntry: false });
+        if (original) return other?.ino === original.ino && other?.dev === original.dev;
+      }
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    if (dir === dirname(dir)) return false;
+  }
+}
+
+function within(path: string, parent: string): boolean {
+  if (path === parent || path.startsWith(parent.endsWith(sep) ? parent : parent + sep)) return true;
+  const root = parse(parent).root;
+  if (parse(path).root !== root) return false;
+  const names = path.slice(root.length).split(sep), owners = parent.slice(root.length).split(sep);
+  if (owners.length > names.length) return false;
+  let directory = root;
+  for (const [i, name] of owners.entries()) {
+    if (name !== names[i] && (name.toLowerCase() !== names[i]!.toLowerCase() || !ignoresCase(directory))) return false;
+    directory = join(directory, name);
+  }
+  return true;
+}
 /** True when the absolute `path`, symlinks resolved, is inside one of the absolute `owned` paths or inside `scratch`, resolved the same way. */
 export const mayWrite = (path: string, owned: readonly string[], scratch: string) => inside(realPath(path), [...owned, scratch]);
 /** True when the real path `real` is inside one of `parents`, each resolved to its real path. */

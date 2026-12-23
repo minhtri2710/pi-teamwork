@@ -175,7 +175,7 @@ Each can send a worker back twice. An answer that still does not pass is kept an
 
 ## Which files a worker may change
 
-A task can list the files and folders it owns (`owns`), up to 100. A folder ends in `/`. Paths must lie inside the working folder, without wildcards.
+A task can list the files and folders it owns (`owns`), up to 100. A folder ends in `/`. Paths must lie inside the working folder, without wildcards. On a case-insensitive filesystem, changing the capitalization does not make a path a separate ownership claim.
 
 - **Editing tools** are blocked outside the owned paths. Links are followed, so the file that would really change is what counts.
 - **Shell commands and scripts** cannot be blocked this way. They are checked afterwards: a changed file that nobody in the workflow owns is named in the report. The change is not undone. Files git ignores, and folders outside git, are not checked.
