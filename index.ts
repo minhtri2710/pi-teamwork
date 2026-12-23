@@ -130,12 +130,14 @@ async function resumeJobs(ctx: ExtensionContext) {
   stateForSession(sid).startError = undefined;
   if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); return; }
   const runtime = await openRuntime(ctx);
-  await runtime.projects?.recover(runtime);
+  // Before any notice, since notices link to these files.
+  for (const failure of await runtime.projects!.repairArtifacts(runtime)) ctx.ui.notify(plain(failure), "warning");
   const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
   for (const job of state?.jobs.filter((item) => item.status === "running") ?? []) void settleJob(runtime, job).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "cancelling") ?? []) void cancelWorkflows(runtime, new Set([workflow.id])).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "failed") ?? []) void abortWorkflowJobs(runtime, workflow.id).catch(() => {});
   void drive(runtime).catch(() => {});
+  void runtime.projects?.recover(runtime).catch(() => {});
 }
 /** What a workflow's workers take from Pi's settings when it starts: compaction, and code mode as the session has it. */
 function workerSettings(pi: ExtensionAPI): ProjectSettings {
@@ -196,7 +198,8 @@ export default function (pi: ExtensionAPI) {
   const deliverAsync = (sessionId: string, runtime: DurableRuntime) => {
     const s = stateForSession(sessionId);
     s.delivering = s.delivering.then(async () => {
-      await s.recovery;
+      // A failed start is shown by its own handler; it does not hold back what later finishes.
+      await s.recovery?.catch(() => {});
       if (s.busy || !isCurrent()) return;
       const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
       const endedWorkflows = state?.workflows.filter((workflow) => workflow.async && !workflow.project && !workflow.notified && workflow.status !== "running" && workflow.status !== "cancelling" && workflow.tasks.every((task) => task.status !== "running")) ?? [];

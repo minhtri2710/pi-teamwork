@@ -438,10 +438,10 @@ test("a job's prompt is admitted once: by the start that stored it, or by the ne
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
-test("a failed session start shows in the checklist, and a later successful open clears it", async () => {
-  const { default: teamwork } = await import("./index.ts");
-  const on: Record<string, Function> = {}, commands: Record<string, any> = {};
-  teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}) } as any);
+test("a failed session start shows in the checklist, and a later successful open clears it and lets reports through", async () => {
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
+  const on: Record<string, Function> = {}, commands: Record<string, any> = {}, sent: string[] = [];
+  teamwork({ registerTool: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => ({}), sendMessage: (message: { content: string }) => sent.push(message.content) } as any);
   const status: (string | undefined)[] = [], shown: any[] = [], cleared: unknown[] = [];
   const theme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), mode: "tui", hasUI: true, ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text), setWidget: (key: string, widget?: any) => { if (key !== "pi-teamwork-checklist") return; if (widget) shown.push(widget); else cleared.push(widget); } } };
@@ -459,6 +459,9 @@ test("a failed session start shows in the checklist, and a later successful open
   await commands.teamwork.handler("status", ctx);
   assert.ok(cleared.length > 0, "a later open removes the failure");
   assert.ok(status.every((text) => text === undefined), "nothing is ever set in the status bar");
+  await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "finished", mode: "single", cwd: WORK_DIR, async: true, status: "done", tasks: [] } as any); }, BACKGROUND_CONTEXT);
+  await on.agent_settled({}, ctx);
+  assert.equal(sent.length, 1, "the failed start holds back no later report");
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
@@ -2254,6 +2257,29 @@ test("reopening a project repairs its plan and progress before announcing comple
     assert.match(atNotice.progress, /## Done\n\nAll 1 milestones are done/);
     assert.match(atNotice.plan, /\| M1 \| Sum \| Sum integers \| - \| done \|/);
   } finally { await hooks.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a project whose files cannot be written is named at session start, and holds back neither reports nor another project", async () => {
+  const { mkdir } = await import("node:fs/promises");
+  const { Workflows } = await import("./workflow-doc.ts");
+  const session = await runnerSession(() => { throw new Error("no model request expected"); });
+  try {
+    const draft = await session.project();
+    // A directory where the file goes: nobody can replace it with a file, root included.
+    await mkdir(artifactPath(draft, "plan.md"));
+    await session.runtime.harness.commit(async (tx) => {
+      const state = await tx.doc(Workflows);
+      state.projects = [
+        { ...draft, status: "done", endedAt: 1, notified: true },
+        { ...draft, name: "live", requestPath: agentJoin(session.repo, ".teamwork", "live", "request.md"), status: "running", orchestrator: { conversationId: 999999 } },
+      ] as any;
+      state.workflows.push({ id: "finished", mode: "single", cwd: session.repo, async: true, status: "done", tasks: [] } as any);
+    }, BACKGROUND_CONTEXT);
+    session.on.session_start({ reason: "startup" }, session.ctx);
+    await session.until("the finished workflow's report", async () => session.sent.some((item) => item.message.content.includes("Teamwork workflow finished")), 3000);
+    await session.until("the running project to be picked up", async () => session.sent.some((item) => item.message.content.includes("Teamwork project live failed: The orchestrator's conversation is missing")), 3000);
+    assert.match(session.notes.join("\n"), /^Teamwork project sum-cli: plan\.md and progress\.md could not be updated: /);
+  } finally { await session.close(); }
 });
 
 test("/teamwork status ends with the session's recent durable traces, and a telemetry file that cannot be read is reported in place", async () => {

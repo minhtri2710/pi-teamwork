@@ -774,12 +774,18 @@ export function createProjectRunner(deps: RunnerDeps) {
       });
       return true;
     },
+    /** Rewrites plan.md and progress.md from the stored state, which a quit can leave ahead of them. Returns a line for each project whose files cannot be written; the others are still repaired. */
+    async repairArtifacts(runtime: DurableRuntime) {
+      const failures: string[] = [];
+      for (const project of (await snapshot(runtime))?.projects ?? []) {
+        if (project.status === "draft") continue;
+        await writeArtifacts(runtime, project.name).catch((error) => { failures.push(`Teamwork project ${project.name}: plan.md and progress.md could not be updated: ${error instanceof Error ? error.message : String(error)}`); });
+      }
+      return failures;
+    },
     /** After a session start: approved projects start, running ones get their first input or their watch back, and undelivered reports go in. */
     async recover(runtime: DurableRuntime) {
-      const projects = (await snapshot(runtime))?.projects ?? [];
-      // A commit can survive a quit before its plan and progress files were updated. Repair them before sending reports.
-      for (const project of projects) if (project.status !== "draft") await writeArtifacts(runtime, project.name);
-      for (const project of projects) {
+      for (const project of (await snapshot(runtime))?.projects ?? []) {
         if (project.status === "approved" && project.model && !project.orchestrator) await this.start(runtime, project.name).catch(() => {});
         else if (project.status === "running") await kick(runtime, project.name).catch(() => {});
       }
