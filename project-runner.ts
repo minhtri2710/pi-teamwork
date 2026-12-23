@@ -869,6 +869,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         return project;
       };
       const project = check(await snapshot(runtime)), from = project.status;
+      await requireApprovedRequest(project);
       const settings: Pick<Project, "model" | "thinking" | "settings"> = env.model ? { model: env.model, thinking: env.thinking ?? "medium", ...(env.settings ? { settings: env.settings } : {}) } : {};
       const why = from === "blocked" ? `It was blocked: ${project.blocker?.reason ?? "no reason given"}. It waited for: ${project.blocker?.needs ?? "not stated"}.` : from === "failed" ? `It had failed: ${project.error ?? "no reason given"}.` : "It had been stopped by the user.";
       const resumed = [`The user resumed this project. ${why}`, note?.trim() ? `The user's decision, which they approved for this project and you follow:\n${note.trim()}` : "The user gave no note: what stopped it may be resolved; check it before you rely on it.", `Milestones that are done stay done; do not redo them.${project.current ? ` Your milestone ${project.current} gets ${MAX_GATE_ROUNDS} more gate rounds; its earlier rounds are in progress.md.` : ""}`].join("\n\n");

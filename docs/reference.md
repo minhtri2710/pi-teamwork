@@ -63,7 +63,7 @@ If the work needs building, testing or outside tools, Pi first looks at what you
 
 The answers become `.teamwork/<session>/<name>/request.md` in your folder. Each Pi session has its own directory so projects with the same name do not share files. **Approve** starts the project on the model you have selected. **Revise** opens an editor for your changes, and Pi proposes the request again. If you close the dialog, or Pi has no screen, the project stays a draft until you run `/teamwork approve <name>`. If the draft changes while its approval dialog is open, review the latest request before approving it.
 
-A project starts only on the text you approved. If you edit `request.md` after that, it does not start: delete the file, and the approved text is written again, or have Pi propose the changed request under another name.
+A project starts and resumes only on the text you approved. If you edit `request.md` after that, it does neither: delete the file, and the approved text is written again, or have Pi propose the changed request under another name.
 
 ### Shortcuts you can rule out
 

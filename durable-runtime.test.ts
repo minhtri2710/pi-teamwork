@@ -1667,6 +1667,24 @@ test("an approved project that has not started refuses an edited request.md, and
   } finally { await session.close(); }
 });
 
+test("a resume refuses an edited request.md and leaves the project as it was", async () => {
+  const { readFile, rm, writeFile } = await import("node:fs/promises");
+  const session = await runnerSession(async () => await turn("project_block", { reason: "no network", needs: "network" }));
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the block's notice", async () => (await session.project()).status === "blocked" && (await session.project()).notified === true);
+    const blocked = await session.project(), approved = await readFile(blocked.requestPath, "utf8");
+    await writeFile(blocked.requestPath, approved + "One more requirement.");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /request\.md differs from the text you approved/);
+    assert.deepEqual(await session.project(), blocked);
+    await rm(blocked.requestPath);
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project sum-cli/);
+    assert.equal(await readFile(blocked.requestPath, "utf8"), approved);
+  } finally { await session.close(); }
+});
+
 test("/teamwork resume brings back a project its orchestrator failed with project_fail, and refuses one that is a draft, runs or is unknown", async () => {
   const seen: string[] = [];
   const session = await runnerSession(resumingOrchestrator(seen, async () => await turn("project_fail", { reason: "cargo is not cached and the network is denied" })));
