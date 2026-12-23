@@ -156,6 +156,19 @@ test("a user's uncommitted edits that a worker reverted are named, with and with
   } finally { for (const dir of [cwd, unborn]) await rm(dir, { recursive: true, force: true }); }
 });
 
+test("a git repository a worker created in the working directory is reported as uncommitted", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { rm } = await import("node:fs/promises");
+  const { launchBaseline, uncommittedWork } = await import("./workflow-launch.ts");
+  const cwd = await ownedRepo(), app = agentJoin(cwd, "app");
+  try {
+    const workflow = { cwd, ...await launchBaseline(cwd), tasks: [] };
+    execFileSync("git", ["init", "-q", app]);
+    execFileSync("git", ["-C", app, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "chore: init"]);
+    assert.deepEqual(await uncommittedWork(workflow), [cwd + ": 1 file changed since the workflow started, uncommitted: app"]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("status names a parked approval and the files a stopped worker changed, not those dirty before it started", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");

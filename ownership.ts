@@ -79,12 +79,12 @@ async function contentHash(path: string): Promise<string> {
     return createHash("sha1").update(data).digest("hex").slice(0, 16);
   } catch { return "-"; }
 }
-/** The paths of `git status --porcelain -z` output: `XY path`, and for a rename or copy the source as the next field, when there is one. */
+/** The paths of `git status --porcelain -z` output: `XY path`, and for a rename or copy the source as the next field, when there is one. A nested repository is listed as `dir/` and returned as `dir`, as git diff names it. */
 export function porcelainPaths(stdout: string): string[] {
   const fields = stdout.split("\0"), paths: string[] = [];
   for (let i = 0; i < fields.length; i++) {
     if (fields[i].length <= 3) continue;
-    paths.push(fields[i].slice(3));
+    paths.push(fields[i].slice(3).replace(/\/$/, ""));
     if (/[RC]/.test(fields[i].slice(0, 2)) && fields[i + 1]) paths.push(fields[++i]);
   }
   return paths;
