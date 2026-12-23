@@ -30,18 +30,12 @@ export function normalizeOwned(cwd: string, paths: readonly string[]): string[] 
   }))];
 }
 
-const bare = (path: string) => path.replace(/\/$/, "");
-/** True when the two owned paths are the same or one lies inside the other. */
-export function overlaps(a: string, b: string): boolean {
-  const x = bare(a), y = bare(b);
-  return x === y || y.startsWith(`${x}/`) || x.startsWith(`${y}/`);
-}
-
-/** Every pair of tasks whose owned paths overlap, with the first two paths that do. */
-export function ownershipConflicts(tasks: readonly { name: string; owns?: readonly string[] }[]): { a: string; b: string; pathA: string; pathB: string }[] {
+/** Every pair of tasks whose effective owned paths overlap, with the first two declared paths that do. */
+export function ownershipConflicts(cwd: string, tasks: readonly { name: string; owns?: readonly string[] }[]): { a: string; b: string; pathA: string; pathB: string }[] {
+  const resolved = tasks.map((task) => ({ name: task.name, paths: (task.owns ?? []).map((declared) => ({ declared, real: realPath(resolve(cwd, declared)) })) }));
   const conflicts = [];
-  for (const [i, one] of tasks.entries()) for (const other of tasks.slice(i + 1)) {
-    const hit = (one.owns ?? []).flatMap((pathA) => (other.owns ?? []).filter((pathB) => overlaps(pathA, pathB)).map((pathB) => ({ pathA, pathB })))[0];
+  for (const [i, one] of resolved.entries()) for (const other of resolved.slice(i + 1)) {
+    const hit = one.paths.flatMap((a) => other.paths.filter((b) => within(a.real, b.real) || within(b.real, a.real)).map((b) => ({ pathA: a.declared, pathB: b.declared })))[0];
     if (hit) conflicts.push({ a: one.name, b: other.name, ...hit });
   }
   return conflicts;

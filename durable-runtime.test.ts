@@ -1158,6 +1158,20 @@ test("overlapping owns refuse a parallel workflow before anything starts, naming
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+test("symlink aliases cannot give parallel tasks overlapping ownership", async () => {
+  const { symlink, mkdtemp, mkdir, rm } = await import("node:fs/promises");
+  const { tools, ctx, workflows } = await fauxSession();
+  const cwd = await mkdtemp(agentJoin(agentTmp(), "teamwork-alias-"));
+  try {
+    await mkdir(agentJoin(cwd, "src"));
+    await symlink("src", agentJoin(cwd, "alias"));
+    await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "parallel", tasks: [
+      { role: "worker", task: "a", owns: ["src/"] }, { role: "worker", task: "b", owns: ["alias/new.txt"] },
+    ] }, undefined, undefined, { ...ctx, cwd }), /Tasks worker-1 and worker-2 own overlapping paths: src\/ and alias\/new\.txt/);
+    assert.equal((await workflows())?.workflows.length ?? 0, 0);
+  } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("writers that all own disjoint paths share the directory without worktrees, and each gets a scratch directory", async () => {
   const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession();
   const { existsSync: exists, readFileSync } = await import("node:fs");

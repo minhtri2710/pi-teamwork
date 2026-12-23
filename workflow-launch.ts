@@ -184,7 +184,7 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
     return { task, role, owns };
   });
   if (params.mode === "parallel") {
-    const names = peerNames(params.tasks), [conflict] = ownershipConflicts(validated.map((entry, index) => ({ name: names[index], owns: entry.owns })));
+    const names = peerNames(params.tasks), [conflict] = ownershipConflicts(env.cwd, validated.map((entry, index) => ({ name: names[index], owns: entry.owns })));
     if (conflict) throw new Error(`Tasks ${conflict.a} and ${conflict.b} own overlapping paths: ${conflict.pathA} and ${conflict.pathB}`);
   }
   const tasks: Task[] = await Promise.all(validated.map(async ({ task, role, owns }) => {

@@ -3,25 +3,16 @@ import test from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedPaths, mayWrite, normalizeOwned, overlaps, ownershipConflicts, porcelainPaths, realPath } from "./ownership.ts";
+import { changedPaths, mayWrite, normalizeOwned, ownershipConflicts, porcelainPaths, realPath } from "./ownership.ts";
 
 test("normalizeOwned keeps repo-relative files and directories, and refuses escapes, outside paths and globs", () => {
   assert.deepEqual(normalizeOwned("/repo", ["a.txt", "./src/", "src/x/../y.ts", "/repo/docs/", "a.txt"]), ["a.txt", "src/", "src/y.ts", "docs/"]);
   for (const path of ["../a", "src/../../a", "/etc/passwd", "/repo", ".", "src/*.ts", "a?.txt", "{a,b}", "[ab].ts"]) assert.throws(() => normalizeOwned("/repo", [path]), /owns/, path);
 });
 
-test("overlaps is true for the same path or one inside the other, not for a shared prefix", () => {
-  assert.equal(overlaps("src/", "src/a.ts"), true);
-  assert.equal(overlaps("src/a.ts", "src/"), true);
-  assert.equal(overlaps("a.txt", "a.txt"), true);
-  assert.equal(overlaps("src", "src/"), true);
-  assert.equal(overlaps("src/", "src2/a.ts"), false);
-  assert.equal(overlaps("a.txt", "b.txt"), false);
-});
-
 test("ownershipConflicts names each overlapping pair once, with the paths that overlap", () => {
-  assert.deepEqual(ownershipConflicts([{ name: "worker-1", owns: ["src/"] }, { name: "worker-2", owns: ["docs/", "src/a.ts"] }, { name: "explorer-3" }, { name: "worker-4", owns: ["b.txt"] }]), [{ a: "worker-1", b: "worker-2", pathA: "src/", pathB: "src/a.ts" }]);
-  assert.deepEqual(ownershipConflicts([{ name: "a", owns: ["x/"] }, { name: "b", owns: ["y/"] }]), []);
+  assert.deepEqual(ownershipConflicts("/repo", [{ name: "worker-1", owns: ["src/"] }, { name: "worker-2", owns: ["docs/", "src/a.ts"] }, { name: "explorer-3" }, { name: "worker-4", owns: ["b.txt"] }]), [{ a: "worker-1", b: "worker-2", pathA: "src/", pathB: "src/a.ts" }]);
+  assert.deepEqual(ownershipConflicts("/repo", [{ name: "a", owns: ["x/"] }, { name: "b", owns: ["x2/a.ts"] }]), []);
 });
 
 test("mayWrite allows only the owned paths and the scratch directory", () => {
