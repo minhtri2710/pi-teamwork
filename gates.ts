@@ -202,7 +202,7 @@ const Review = defineTask<{ testFiles: string[] }, ReviewState, YieldDecision>({
         // A child starts as a copy of this agent, so the reviewer runs on the worker's model unless `reviewModel` names another.
         const reviewer = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
         await configure(tx, reviewer.id, {
-          extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS,
+          extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, modelTools: null, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS,
           ...(config?.reviewProvider && config.reviewModelId ? { model: { provider: config.reviewProvider, modelId: config.reviewModelId } } : {}),
           ...(config?.reviewThinking ? { thinkingLevel: config.reviewThinking as ModelThinkingLevel } : {}),
         });
