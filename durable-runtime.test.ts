@@ -2197,6 +2197,44 @@ test("a gate task whose worker model hits 429 model_cooldown retries on the next
   });
 });
 
+test("reopening a project repairs its plan and progress before announcing completion", { timeout: 5000 }, async () => {
+  const { mkdtemp, mkdir, readFile, rm } = await import("node:fs/promises");
+  const { readFileSync } = await import("node:fs");
+  const { default: teamwork } = await import("./index.ts");
+  const { writeProjectArtifacts } = await import("./project-runner.ts");
+  const { Workflows } = await import("./workflow-doc.ts");
+  const dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-recover-"));
+  const sid = crypto.randomUUID();
+  const ctx = { ...context(sid), cwd: dir, hasUI: false, sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } };
+  const hooks: Record<string, Function> = {};
+  const project: import("./project-runner.ts").Project = {
+    name: "sum-cli", cwd: dir, requestPath: agentJoin(dir, ".teamwork", "fixture", "sum-cli", "request.md"),
+    brief: { name: "sum-cli", objective: "Sum integers", purpose: "demo", audience: "me", path: "iterative", requirements: [], acceptance: [], ruledOut: [] },
+    mode: "demo", status: "running", createdAt: 0, current: "M1", milestones: [{ id: "M1", title: "Sum", goal: "Sum integers", requirements: [], status: "running" }],
+  };
+  const progress = artifactPath(project, "progress.md"), plan = artifactPath(project, "plan.md");
+  let notice!: (value: { progress: string; plan: string }) => void;
+  const complete = new Promise<{ progress: string; plan: string }>((resolve) => { notice = resolve; });
+  teamwork({ registerTool() {}, registerCommand() {}, on: (name: string, fn: Function) => { hooks[name] = fn; }, getSettings: () => ({}), sendMessage: (message: { content: string }) => {
+    if (message.content.includes("is done: all 1 milestones are complete")) notice({ progress: readFileSync(progress, "utf8"), plan: readFileSync(plan, "utf8") });
+  } } as any);
+  try {
+    await mkdir(dirname(project.requestPath), { recursive: true });
+    await writeProjectArtifacts(project);
+    const before = await getDurableRuntime(ctx, "pi-teamwork");
+    // The terminal state survived but its projections still describe the running milestone.
+    await before.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).projects = [{ ...project, status: "done", endedAt: 1, milestones: [{ ...project.milestones![0], status: "done", endedAt: 1 }] }];
+    }, BACKGROUND_CONTEXT);
+    assert.match(await readFile(progress, "utf8"), /No milestone is done yet/);
+    await hooks.session_shutdown({ reason: "quit" }, ctx);
+    hooks.session_start({ reason: "startup" }, ctx);
+    const atNotice = await complete;
+    assert.match(atNotice.progress, /## Done\n\nAll 1 milestones are done/);
+    assert.match(atNotice.plan, /\| M1 \| Sum \| Sum integers \| - \| done \|/);
+  } finally { await hooks.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("/teamwork status ends with the session's recent durable traces, and a telemetry file that cannot be read is reported in place", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { databasePath } = await import("@minhtri2710/pi-durable-shared/session-store");

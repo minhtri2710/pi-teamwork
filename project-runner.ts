@@ -776,9 +776,12 @@ export function createProjectRunner(deps: RunnerDeps) {
     },
     /** After a session start: approved projects start, running ones get their first input or their watch back, and undelivered reports go in. */
     async recover(runtime: DurableRuntime) {
-      for (const project of (await snapshot(runtime))?.projects ?? []) {
+      const projects = (await snapshot(runtime))?.projects ?? [];
+      // A commit can survive a quit before its plan and progress files were updated. Repair them before sending reports.
+      for (const project of projects) if (project.status !== "draft") await writeArtifacts(runtime, project.name);
+      for (const project of projects) {
         if (project.status === "approved" && project.model && !project.orchestrator) await this.start(runtime, project.name).catch(() => {});
-        else if (project.status === "running") { await writeArtifacts(runtime, project.name).catch(() => {}); await kick(runtime, project.name).catch(() => {}); }
+        else if (project.status === "running") await kick(runtime, project.name).catch(() => {});
       }
       await deliverReports(runtime);
     },

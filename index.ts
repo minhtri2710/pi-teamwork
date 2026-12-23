@@ -130,12 +130,12 @@ async function resumeJobs(ctx: ExtensionContext) {
   stateForSession(sid).startError = undefined;
   if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) { stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined); return; }
   const runtime = await openRuntime(ctx);
+  await runtime.projects?.recover(runtime);
   const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
   for (const job of state?.jobs.filter((item) => item.status === "running") ?? []) void settleJob(runtime, job).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "cancelling") ?? []) void cancelWorkflows(runtime, new Set([workflow.id])).catch(() => {});
   for (const workflow of state?.workflows.filter((item) => item.status === "failed") ?? []) void abortWorkflowJobs(runtime, workflow.id).catch(() => {});
   void drive(runtime).catch(() => {});
-  void runtime.projects?.recover(runtime).catch(() => {});
 }
 /** What a workflow's workers take from Pi's settings when it starts: compaction, and code mode as the session has it. */
 function workerSettings(pi: ExtensionAPI): ProjectSettings {
@@ -196,6 +196,7 @@ export default function (pi: ExtensionAPI) {
   const deliverAsync = (sessionId: string, runtime: DurableRuntime) => {
     const s = stateForSession(sessionId);
     s.delivering = s.delivering.then(async () => {
+      await s.recovery;
       if (s.busy || !isCurrent()) return;
       const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT);
       const endedWorkflows = state?.workflows.filter((workflow) => workflow.async && !workflow.project && !workflow.notified && workflow.status !== "running" && workflow.status !== "cancelling" && workflow.tasks.every((task) => task.status !== "running")) ?? [];
@@ -438,10 +439,11 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
     ended.delete(sid);
-    void resumeJobs(ctx).then(async () => {
+    const s = stateForSession(sid);
+    s.recovery = resumeJobs(ctx);
+    void s.recovery.then(async () => {
       if (await hasDurableRuntime(ctx, "pi-teamwork")) await deliverAsync(sid, await openRuntime(ctx));
     }).catch((error) => {
-      const s = stateForSession(sid);
       s.startError = error instanceof Error ? error.message : String(error);
       stopStatusOf(sid, ctx.hasUI ? ctx.ui : undefined);
       if (ctx.hasUI) syncWidget(s, ctx.ui, ctx.mode);

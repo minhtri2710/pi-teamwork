@@ -27,6 +27,7 @@ type SessionUiState = StatusHolder & {
   widgetShown?: boolean;
   busy: boolean;
   delivering: Promise<void>;
+  recovery?: Promise<void>;
 };
 export const sessionStates = processState("pi-teamwork.sessions", () => new Map<string, SessionUiState>());
 export const stateForSession = (sessionId: string): SessionUiState => {
