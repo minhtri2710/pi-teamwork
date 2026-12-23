@@ -92,7 +92,9 @@ test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or n
   assert.deepEqual(parseVerdict("VERDICT: PASS", critic), { verdict: "unknown PASS", pass: false });
   assert.deepEqual(parseVerdict("looks good, I approve", critic), { verdict: "missing", pass: false });
   assert.deepEqual(parseVerdict("the verdict: APPROVE", critic), { verdict: "missing", pass: false }, "only a line that starts with VERDICT counts");
-  assert.equal(parseVerdict("VERDICT: PASS? No, changes required.", ["PASS", "FAIL"]).pass, false);
+  for (const [line, pass] of [["VERDICT: PASS.", true], ["VERDICT: PASS? No, changes required.", false], ["VERDICT: PASS or FAIL", false]] as const) {
+    assert.equal(parseVerdict(line, ["PASS", "FAIL"]).pass, pass, line);
+  }
   assert.deepEqual(parseVerdict(undefined, ["PASS", "FAIL"]), { verdict: "missing", pass: false });
 });
 
@@ -102,6 +104,11 @@ test("parseItems takes each item's last PASS or FAIL line and marks a skipped on
   assert.deepEqual(parseItems("R1: the tests pass", ["R1"]), [{ id: "R1", verdict: "missing" }], "only an upper-case PASS or FAIL counts");
   assert.deepEqual(parseItems("R1: FAIL (test expected literal PASS, got ERROR)\nR2: PASS until the edge case, then FAIL\n| **A1** | **PASS** | ok |\nA2: PASS?", ["R1", "R2", "A1", "A2"]).map(item => item.verdict), ["FAIL", "missing", "PASS", "missing"]);
   assert.deepEqual(parseItems("R.1: PASS\nRx1: FAIL\nR(2: FAIL", ["R.1", "R(2", "R+3"]), [{ id: "R.1", verdict: "PASS" }, { id: "R(2", verdict: "FAIL" }, { id: "R+3", verdict: "missing" }], "an id is matched as text, not as a pattern");
+  for (const [line, verdict] of [
+    ["R1: PASS.", "PASS"], ["R1: PASS; ran npm test", "PASS"], ["R1: PASS: ran npm test", "PASS"],
+    ["R1: PASS (42 tests, 0 FAIL)", "PASS"], ["R1: PASS/FAIL", "missing"], ["R1: PASS or FAIL", "missing"],
+    ["R1: FAIL (expected PASS)", "FAIL"], ["R1: PASS: or FAIL", "missing"],
+  ]) assert.equal(parseItems(line, ["R1"])[0].verdict, verdict, line);
 });
 
 test("requestMarkdown lists every requirement with its check, the acceptance checklist and the mode's rule", () => {

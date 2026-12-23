@@ -227,11 +227,11 @@ export function validateBrief(brief: ProjectBrief): string[] {
 /** A gate's verdict: the word it ended with (or why it has none) and whether it passes. */
 export type Verdict = { verdict: string; pass: boolean };
 /**
- * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins. Only the leading status counts; contradictory evidence cannot turn a failure into a pass.
+ * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins. It must contain just the status, with optional trailing sentence punctuation.
  */
 export function parseVerdict(text: string | undefined, [pass, fail]: readonly [string, string]): Verdict {
   const line = [...(text ?? "").matchAll(/^[ \t>*_`#-]*VERDICT[*_` \t]*:(.*)$/gim)].at(-1)?.[1];
-  const word = line?.match(/^[ \t*_`]*([A-Za-z]+)[*_` \t]*$/)?.[1].toUpperCase();
+  const word = line?.match(/^[ \t*_`]*([A-Za-z]+)[*_`]*[.!;:]?[*_` \t]*$/)?.[1].toUpperCase();
   return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
 }
 
@@ -244,17 +244,18 @@ export function parseSummary(text: string | undefined): string | undefined {
 }
 
 /**
- * Each item's `ID: PASS` or `ID: FAIL` from an audit's per-item lines, `missing` for one it skipped: the last line naming it
- * wins, and on that line the last verdict token (`FAIL at first, PASS after a re-run` is a PASS). Upper case only: prose such
- * as "does not pass" is no verdict.
+ * The last line naming an item must start with an upper-case PASS or FAIL after its ID.
+ * Evidence cannot override FAIL or make a contradictory PASS count. Missing or ambiguous statuses are "missing".
  */
 export function parseItems(text: string | undefined, ids: readonly string[]): { id: string; verdict: string }[] {
   const lines = (text ?? "").split("\n");
   return ids.map((id) => {
     const label = new RegExp(`^[\\s>*_\`|#-]*${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[*_\`\\s]*[:|]`);
     const line = lines.findLast((line) => label.test(line));
-    const status = line?.replace(label, "").match(/^[\s*_`]*(PASS|FAIL)[*_`]*(?=$|[\s,|])/);
-    const ambiguous = status?.[1] === "PASS" && /\bFAIL\b|^\s*[?/]/.test(status.input!.slice(status[0].length));
+    const status = line?.replace(label, "").match(/^[\s*_`]*(PASS|FAIL)[*_`]*(?=$|[\s,|;:]|[.!][*_`]*\s*$)/);
+    const evidence = status?.input?.slice(status[0].length).replace(/^\s*[,|;:]?[*_`]*\s*/, "");
+    const countOnly = /^\(\d+ tests?,\s*0 FAIL\)\s*$/.test(evidence ?? "");
+    const ambiguous = status?.[1] === "PASS" && !countOnly && /\bFAIL\b|^[?/]/.test(evidence ?? "");
     return { id, verdict: ambiguous ? "missing" : status?.[1] ?? "missing" };
   });
 }
