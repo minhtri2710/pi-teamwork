@@ -189,7 +189,7 @@ Every task has a scratch folder, `.teamwork/scratch/<workflow>-<number>/`, for n
 
 Workers share your folder unless they could overwrite each other. In a parallel workflow, if two or more tasks can edit files and at least one of them has no `owns`, each gets its own *worktree*: a second checkout of your repository on its own branch. You can also ask for worktrees, or for none.
 
-A worktree is in `<repository>.teamwork-worktrees/` next to your repository, on a branch that starts with `teamwork/`. It starts from your latest commit, so uncommitted changes are not in it. The repository needs at least one commit, and its parent folder must be writable.
+A worktree is in `.pi/worktrees/teamwork/` in your repository, on a branch that starts with `teamwork/`. It starts from your latest commit, so uncommitted changes are not in it. The repository needs at least one commit.
 
 Worktrees stay after the run, and the report names them. Ask Pi to merge them, or do it yourself, then remove them:
 

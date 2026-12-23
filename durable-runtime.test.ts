@@ -611,7 +611,7 @@ test("a task's model is checked before the workflow is stored, and the role's an
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
-test("parallel writers get worktrees beside the repository, read-only roles keep the working directory, and a failure removes them", async () => {
+test("parallel writers get worktrees in the repository, read-only roles keep the working directory, and a failure removes them", async () => {
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, realpathSync, existsSync: exists } = await import("node:fs");
@@ -628,7 +628,7 @@ test("parallel writers get worktrees beside the repository, read-only roles keep
   await assert.rejects(run([{ role: "explorer", task: "s" }, { role: "worker", task: "a" }, { role: "worker", task: "b" }, { role: "critic", task: "r" }]), /continues in the background/);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const workflow = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows[0];
-  assert.deepEqual(workflow.tasks.map((task) => task.cwd), [undefined, join(base, `repo.teamwork-worktrees`, `${workflow.id}-1`), join(base, `repo.teamwork-worktrees`, `${workflow.id}-2`), undefined]);
+  assert.deepEqual(workflow.tasks.map((task) => task.cwd), [undefined, join(repo, ".pi", "worktrees", "teamwork", `${workflow.id}-1`), join(repo, ".pi", "worktrees", "teamwork", `${workflow.id}-2`), undefined]);
   assert.deepEqual(workflow.tasks.map((task) => task.branch), [undefined, `teamwork/${workflow.id}-1`, `teamwork/${workflow.id}-2`, undefined]);
   assert.ok(workflow.tasks.every((task) => !task.cwd || exists(task.cwd)));
   // A worker is told it is on a branch and must commit there; one in the shared directory is not.
@@ -637,7 +637,6 @@ test("parallel writers get worktrees beside the repository, read-only roles keep
   const before = git("worktree", "list").split("\n").length;
   await assert.rejects(run(Array.from({ length: 9 }, () => ({ role: "worker", task: "x" }))), /active teamwork task slots/);
   assert.equal(git("worktree", "list").split("\n").length, before);
-  assert.equal(basename(join(base, "repo.teamwork-worktrees")), "repo.teamwork-worktrees");
   await closeDurableRuntime(ctx, "pi-teamwork");
   (await import("node:fs")).rmSync(base, { recursive: true, force: true });
 });
@@ -1242,7 +1241,7 @@ test("writers that all own disjoint paths share the directory without worktrees,
   assert.equal(result.details.status, "done");
   const workflow = (await workflows()).workflows.find((item) => item.id === result.details.workflowId)!;
   assert.deepEqual(workflow.tasks.map((task) => [task.cwd, task.branch]), [[undefined, undefined], [undefined, undefined]]);
-  assert.equal(exists(`${repo}.teamwork-worktrees`), false);
+  assert.equal(exists(`${repo}/.pi/worktrees/teamwork`), false);
   for (const [index, task] of workflow.tasks.entries()) {
     assert.equal(task.scratch, agentJoin(repo, ".teamwork", "scratch", `${workflow.id}-${index + 1}`));
     assert.ok(exists(task.scratch!), "the scratch directory exists");
