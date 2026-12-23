@@ -44,6 +44,13 @@ test("revision reads feedback on the REVISE line and after it, and an approval h
   assert.equal(revision("APPROVE\nlooks good"), undefined);
 });
 
+test("checks skip the gate directly and through runners, but emitters and unknown tools do not", () => {
+  for (const command of ["tsc --noEmit", "npx tsc --noEmit", "pytest -q", "pnpm exec eslint src", "bunx prettier --check ."])
+    assert.equal(bashMayWrite(command), false, command);
+  for (const command of ["tsc", "tsc --noEmit false", "pytest --junitxml=out.xml", "npx prisma generate", "pnpm dlx eslint --fix src"])
+    assert.equal(bashMayWrite(command), true, command);
+});
+
 test("bashMayWrite and isTestFile tell file-writing commands and test files from reads", () => {
   for (const command of ["echo x > a.txt", "sed -i s/a/b/ f", "git checkout main", "npm install", "node -e 'x'", "python script.py"]) assert.equal(bashMayWrite(command), true, command);
   for (const command of ["ls -la", "cat a | grep b", "git status", "npm test", "echo hi 2>&1", "cat a > /dev/null"]) assert.equal(bashMayWrite(command), false, command);

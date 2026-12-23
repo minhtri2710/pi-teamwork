@@ -4,6 +4,13 @@ const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace
 const FIX = /^(?:--(?:fix|write|output-file|cache|cache-location)(?:=|$)|-w$)/;
 
 function readsOnly(program: string, args: string[]): boolean {
+  const runner = program === "npx" || program === "bunx" ? 1
+    : /^(?:npm exec|pnpm (?:exec|dlx)|yarn (?:exec|dlx)|bun x)$/.test(`${program} ${args[0]}`) ? 2 : 0;
+  if (runner) {
+    program = args[runner - 1];
+    if (!/^(?:tsc|pytest|eslint|prettier|black|gofmt)$/.test(program)) return false;
+    args = args.slice(runner);
+  }
   const has = (pattern: RegExp) => args.some((arg) => pattern.test(arg));
   if (READERS.has(program)) return true;
   if (has(/\$/)) return false;
@@ -29,6 +36,8 @@ function readsOnly(program: string, args: string[]): boolean {
     case "make": return args.length === 1 && /^(?:test|check)$/.test(args[0]);
     case "go": return args[0] === "test" && !has(/^-(?:o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
     case "cargo": return args[0] === "test" || (args[0] === "fmt" && args.includes("--check"));
+    case "tsc": return args.includes("--noEmit") && !has(/^(?:false|--(?:build|generateTrace|generateCpuProfile)|-b)$/);
+    case "pytest": return !has(/^--(?:junit-?xml|log-file|cov-report|snapshot-update)(?:=|$)/);
     case "eslint": return !has(FIX) && !has(/^-o/);
     case "prettier": case "black": return args.includes("--check") && !has(FIX);
     case "gofmt": return !has(/^-[^-]*w/);
