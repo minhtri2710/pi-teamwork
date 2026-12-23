@@ -8,7 +8,8 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCal
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
-import { bashMayWrite, createGatesExtension, gateInit, isTestFile, revision, type GateConfig } from "./gates.ts";
+import { bashMayWrite } from "./shell-effects.ts";
+import { createGatesExtension, gateInit, isTestFile, revision, type GateConfig } from "./gates.ts";
 import { gateNotes } from "./workflow-utils.ts";
 
 const Fake = defineExtension({
@@ -45,13 +46,18 @@ test("revision reads feedback on the REVISE line and after it, and an approval h
 
 test("bashMayWrite and isTestFile tell file-writing commands and test files from reads", () => {
   for (const command of ["echo x > a.txt", "sed -i s/a/b/ f", "git checkout main", "npm install", "node -e 'x'", "python script.py"]) assert.equal(bashMayWrite(command), true, command);
-  for (const command of ["ls -la", "cat a | grep b", "git status", "npm test", "echo hi 2>&1", "cmd > /dev/null"]) assert.equal(bashMayWrite(command), false, command);
+  for (const command of ["ls -la", "cat a | grep b", "git status", "npm test", "echo hi 2>&1", "cat a > /dev/null"]) assert.equal(bashMayWrite(command), false, command);
   // Builds, formatters and fixers that rewrite files count as writes; their check-only forms and a plain test script do not.
   for (const command of ["make", "make build", "npm run build", "pnpm exec tsc", "yarn run lint:fix", "npm run lint:fix", "npm run lint -- --fix", "npm run lint --write", "npm run typecheck:watch", "npm run lint-staged", "npm exec lint", "bun run gen", "eslint --fix src", "npx prettier --write .", "biome format --write src", "gofmt -w main.go", "cargo fmt", "ruff check --fix", "black src"]) assert.equal(bashMayWrite(command), true, command);
   for (const command of ["make test", "make check", "npm run test", "npm run test:unit", "npm run typecheck", "npm run lint", "pnpm run typecheck", "yarn run lint", "bun run typecheck", "npm run typecheck -- --noEmit", "cargo fmt --check", "black --check src", "eslint src", "prettier --check ."]) assert.equal(bashMayWrite(command), false, command);
   // Scripts, shells, git with options before the subcommand, long-form sed -i and generators may write, whatever else is on the line.
   for (const command of ["./scripts/codegen.sh", "bash gen.sh", 'sh -c "echo hi"', "zsh x.sh", "scripts/gen.sh", "FOO=1 ./x.sh", "cd a && ./run.sh", "cat x | sh", "git -C repo checkout -- src", "git -c core.x=y commit -m a", "git --git-dir=.git add .", "sed --in-place s/a/b/ f.ts", "sed -i.bak s/a/b/ f", "cargo fix --allow-dirty", "go generate ./..."]) assert.equal(bashMayWrite(command), true, command);
   for (const command of ["rg foo src", "git -C x log", "git -C repo status", "git log --oneline", "git diff HEAD", "sed -n 1,5p f", "go test ./...", "cargo test", "grep -r bash .", "cat build.sh"]) assert.equal(bashMayWrite(command), false, command);
+  for (const command of ["cmd > /dev/null", "curl -o a https://example.invalid", "wget x", "tar xf archive.tar", "unzip a.zip", "git revert HEAD", "go run .", "cargo run", "npm ci",
+    "npx prisma generate", "uv run x", "rsync a b", "php x", "go fmt ./...", "rustfmt x.rs", "just", "find . -delete", "find . -exec touch {} \\;", "sort -o out in",
+    'echo "$(sort -o out in)"', "cat a | unknown", "ls; unknown", "cat <(unknown)"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["curl https://example.invalid", "sort a", "find . -name '*.ts'", 'echo "$(cat a | grep b)"', "cat <(cat a)", "echo 'curl -o x; > y' && ls"])
+    assert.equal(bashMayWrite(command), false, command);
   assert.equal(isTestFile("src/a.test.ts"), true);
   assert.equal(isTestFile("pkg/tests/a.py"), true);
   assert.equal(isTestFile("src/a.ts"), false);
@@ -87,6 +93,18 @@ test("a run that only read files runs no tests, and a passing run leaves no note
   assert.equal(await notesOf(harness, passing.id), undefined);
   assert.doesNotMatch(await transcript(harness, passing.id), /failed after your changes/);
   await harness.close(C);
+});
+
+test("an unlisted bash command triggers the configured test gate without an edit call", async () => {
+  const { harness, worker } = await setup([call("bash", { command: "awk 'BEGIN { print 1 > \"generated.txt\" }'" }), fauxAssistantMessage("generated"), fauxAssistantMessage("first fix"), fauxAssistantMessage("second fix")]);
+  try {
+    const gated = await worker({ testCommand: "printf '\nevidence-from-test-gate'; exit 3" });
+    assert.equal((await run(gated)).status, "done");
+    const view = await (await harness.conversation(gated.id, C))!.context(C);
+    assert.ok(view.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes("Output tail (untrusted):\\n\\nevidence-from-test-gate")));
+  } finally {
+    await harness.close(C);
+  }
 });
 
 test("a bash script that exited non-zero may still have written, so the tests run; a failed read-only command does not", async () => {

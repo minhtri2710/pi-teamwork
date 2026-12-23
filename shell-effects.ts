@@ -1,0 +1,108 @@
+const READERS = new Set(["true", "false", "echo", "printf", "pwd", "cd", "ls", "cat", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "stat", "diff", "test", "["]);
+const GIT_READERS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "describe"]);
+const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+const FIX = /^(?:--(?:fix|write|output-file|cache|cache-location)(?:=|$)|-w$)/;
+
+function readsOnly(program: string, args: string[]): boolean {
+  const has = (pattern: RegExp) => args.some((arg) => pattern.test(arg));
+  if (READERS.has(program)) return true;
+  if (has(/\$/)) return false;
+  switch (program) {
+    case "git": {
+      let i = 0;
+      while (args[i]?.startsWith("-")) {
+        const arg = args[i];
+        if (GIT_VALUES.has(arg)) i += 2;
+        else if (/^(?:-[Cc].+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)=.+|--no-pager|--no-optional-locks)$/.test(arg)) i++;
+        else return false;
+      }
+      return GIT_READERS.has(args[i]) && !has(/^--(?:output|ext-diff)(?:=|$)/);
+    }
+    case "rg": return !has(/^--(?:pre|hostname-bin)(?:=|$)/);
+    case "sed": return !has(/^--(?:in-place|expression|file)(?:=|$)|^-[^-]*[ief]/)
+      && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
+    case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf)$/);
+    case "sort": return !has(/^--(?:output|compress-program)(?:=|$)|^-[^-]*o/);
+    case "curl": return !has(/^--(?:out|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/);
+    case "npm": case "pnpm": case "yarn": case "bun":
+      return !has(FIX) && (args[0] === "test" || (args[0] === "run" && /^(?:test(?::[\w:-]+)?|typecheck|lint)$/.test(args[1] ?? "")));
+    case "make": return args.length === 1 && /^(?:test|check)$/.test(args[0]);
+    case "go": return args[0] === "test" && !has(/^-(?:o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
+    case "cargo": return args[0] === "test" || (args[0] === "fmt" && args.includes("--check"));
+    case "eslint": return !has(FIX) && !has(/^-o/);
+    case "prettier": case "black": return args.includes("--check") && !has(FIX);
+    case "gofmt": return !has(/^-[^-]*w/);
+    default: return false;
+  }
+}
+
+/** Only recognized reads and check commands skip the test gate. Unsupported syntax counts as a possible write. */
+export function bashMayWrite(command: string): boolean {
+  let i = 0;
+  function list(nested: boolean, depth: number): boolean {
+    if (depth > 32) return true;
+    let words: string[] = [], word: string | undefined;
+    const flush = () => { if (word !== undefined) words.push(word); word = undefined; };
+    const writes = () => {
+      flush();
+      const at = words.findIndex((arg) => !/^\w+=/.test(arg));
+      const result = at >= 0 && !readsOnly(words[at], words.slice(at + 1));
+      words = [];
+      return result;
+    };
+    const sub = () => { i += 2; return list(true, depth + 1); };
+    while (i < command.length) {
+      const c = command[i];
+      if (command.startsWith("$(", i)) {
+        if (sub()) return true;
+        word = (word ?? "") + "$()";
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        word ??= "";
+        i++;
+        while (i < command.length && command[i] !== c) {
+          if (c === '"') {
+            if (command.startsWith("$(", i)) { if (sub()) return true; word += "$()"; continue; }
+            if (command[i] === '\\') { i++; if (i === command.length) return true; }
+            else if (command[i] === "\x60") return true;
+          }
+          word += command[i++];
+        }
+        if (i++ === command.length) return true;
+        continue;
+      }
+      if (c === "\\") {
+        if (++i === command.length) return true;
+        if (command[i] !== "\n") word = (word ?? "") + command[i];
+        i++;
+        continue;
+      }
+      if (c === "\x60") return true;
+      if (c === "#" && word === undefined) { while (i < command.length && command[i] !== "\n") i++; continue; }
+      if (c === "(" || c === ")" || c === "{" || c === "}") {
+        if (c === ")" && nested) { i++; return writes(); }
+        return true;
+      }
+      if (c === "<" || c === ">" || command.startsWith("&>", i)) {
+        if (command[i + 1] === "(" && c !== "&") {
+          if (sub()) return true;
+          word = (word ?? "") + "$()";
+          continue;
+        }
+        if (word !== undefined && /^\d+$/.test(word)) word = undefined;
+        flush();
+        const redirect = /^(?:>>?\s*\/dev\/null(?=[\s;|&)]|$)|[<>]&[\d-]+(?=[\s;|&)]|$)|<\s*[^\s<>;&|()'"$\x60]+(?=[\s;|&)]|$))/.exec(command.slice(i));
+        if (!redirect) return true;
+        i += redirect[0].length;
+        continue;
+      }
+      if (/[;|&\n]/.test(c)) { if (writes()) return true; }
+      else if (/\s/.test(c)) flush();
+      else word = (word ?? "") + c;
+      i++;
+    }
+    return nested || writes();
+  }
+  return list(false, 0);
+}

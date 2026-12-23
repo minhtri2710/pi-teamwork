@@ -168,7 +168,7 @@ You can ask Pi to define another role for the session, with its own instructions
 
 Projects have their gates. For a small job you can ask for one or both of these:
 
-- **A test command** (`testCommand`). It runs after a worker changed files. If it fails, the worker is sent back.
+- **A test command** (`testCommand`). It runs after a worker changed files or ran a shell command that may write. Unknown commands count as possible writes; recognized reads and check-only commands do not. If it fails, the worker is sent back.
 - **A review** (`review`). A separate reviewer reads the answer and can send the worker back. It uses the worker's model unless you name another (`reviewModel`), which makes the check more independent.
 
 Each can send a worker back twice. An answer that still does not pass is kept and marked `TESTS FAILING` or `UNVERIFIED` in the report.

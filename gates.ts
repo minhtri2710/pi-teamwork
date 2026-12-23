@@ -4,6 +4,7 @@ import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { configure, defineDoc, defineEntry, defineExtension, defineTask, GenerationTask, hook, hookTask, LiveDoc, SubmissionSettled, ToolResultEntry, type ConversationId, type EntryId, type Extension, type HookApi, type TaskId, type ToolRegistration, type Tx, type YieldDecision } from "@earendil-works/pi-durable";
 import { SEARCH_TOOLS_NAME } from "@minhtri2710/pi-durable-shared/search-tools";
 import { decodeCodemodeCalls, NO_WEAKENING, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
+import { bashMayWrite } from "./shell-effects.ts";
 
 /**
  * teamwork's own quality gates, installed in its Harness: no other extension is needed. `testCommand` runs after a run
@@ -52,35 +53,6 @@ const runOf = async (api: Pick<HookApi, "snapshot" | "conversationId">, context:
 // A run without a recorded first entry still counts against the one before it, so the limits always bound a loop.
 const countIn = (state: { run?: number } | undefined, count: number | undefined, run: number | undefined) => state && state.run === run ? count ?? 0 : 0;
 
-/** git's options before the subcommand, so `git -C repo checkout` is still a checkout. */
-const GIT_WRITE = /\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env|exec-path)(?:=|\s+)\S+|--?[\w-]+(?:=\S+)?))*\s+(?:apply|checkout|restore|reset|commit|merge|rebase|stash|cherry-pick|am|add|rm|mv|clean|pull|switch)\b/;
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
-/** True when a command of the pipeline is a shell or a script run by path (`./x.sh`, `scripts/gen.sh`): what it does is unknown, so it may write. */
-function runsScript(text: string): boolean {
-  return text.split(/[|;&(){}\n]+/).some((part) => {
-    const first = part.trim().split(/\s+/).find((word) => !/^\w+=/.test(word));
-    return first !== undefined && (SHELLS.has(first.split("/").pop()!) || /^\.{1,2}\//.test(first) || /\.(?:sh|bash|zsh)$/.test(first));
-  });
-}
-
-/**
- * True when a shell command may write files: a redirect to a file, a command that writes, or a script, whose effect is
- * unknown. Read-only commands and test runs are not. Local to teamwork: it decides only whether the tests run.
- */
-export function bashMayWrite(command: string): boolean {
-  const text = command.replace(/\d*>&\d+/g, " ").replace(/\d*>\s*\/dev\/null/g, " ");
-  if (/>/.test(text) || runsScript(text)) return true;
-  return /\b(sed\b[^|;&]*\s(?:-[a-zA-Z]*i|--in-place)\b|perl\s+-[a-z]*i|tee|mv|cp|rm|rmdir|mkdir|touch|patch|truncate|dd|install|ln|chmod|chown)\b/.test(text)
-    || GIT_WRITE.test(text)
-    || /\bcargo\s+fix\b|\bgo\s+generate\b/.test(text)
-    || /\b(npm|pnpm|yarn|bun)\s+(install|i|add|remove|rm|uninstall|update|up)\b/.test(text)
-    // Scripts and runners can do anything, so they count, except test/typecheck/lint scripts (without fix/write flags) or make targets that only check.
-    || /\b(npm|pnpm|yarn|bun)\s+exec\s+(?!test\b|test:)/.test(text)
-    || /\b(npm|pnpm|yarn|bun)\s+run\s+(?!test\b|test:|(?:typecheck|lint)(?=\s|$|[|;&)])(?![^|;&]*\s(?:--fix|--write|-w)\b))/.test(text)
-    || /\bmake\b(?!\s+(test|check)\b)/.test(text)
-    || /\b(eslint|ruff)\b[^|;&]*\s--fix\b|\b(prettier|biome)\b[^|;&]*\s(--write|-w)\b|\bgofmt\b[^|;&]*\s-w\b|\bcargo\s+fmt\b(?![^|;&]*--check)|\bblack\b(?![^|;&]*--check)/.test(text)
-    || /\b(python3?|node|ruby|perl|bun|deno|tsx|ts-node)\b/.test(text) && /\s-[a-zA-Z]*[ec]\b|<<|\.(py|js|mjs|cjs|ts|rb|pl)\b/.test(text);
-}
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.\w+$|(^|\/)test_[^/]*\.py$/;
 export const isTestFile = (path: string) => TEST_FILE.test(path);
 /** The file a `write` or `edit` names; a codemode row keeps its arguments cut at 200 characters, so a cut one is read by pattern. */
