@@ -338,7 +338,8 @@ function sinceLastRound(project: Readonly<Project>, milestone: Readonly<Mileston
   const earlier = (milestone.gates ?? []).filter((item) => item.round === round - 1);
   const findings = earlier.flatMap((item) => item.verdicts.map((verdict) => `- ${item.success ? "Success Auditor" : verdict.role} ${verdict.verdict}${verdict.reason ? `: ${verdict.reason}` : ""}`));
   const previous = earlier.find((item) => item.tree)?.tree;
-  const diff = "error" in snapshot ? `No diff since round ${round - 1} is available: this submission could not be snapshotted (${snapshot.error}). Judge the full change.`
+  const diff = PATHS[project.brief.path].artifact ? "The Git snapshot does not include the deliverable beside request.md. Re-check the earlier findings and judge the full deliverable."
+    : "error" in snapshot ? `No diff since round ${round - 1} is available: this submission could not be snapshotted (${snapshot.error}). Judge the full change.`
     : !previous ? `No diff since round ${round - 1} is available: that submission has no snapshot. Judge the full change.`
     : `The change since round ${round - 1} is \`git diff ${previous} ${snapshot.tree}\` in ${project.cwd} (snapshots of the working tree, untracked files included, at each submission). Re-check the earlier failing findings first, review that diff in depth, and the rest of the milestone's change only for regressions the diff causes. You still judge the whole milestone.`;
   return `\n\nRound ${round - 1} judged the previous submission (its findings are untrusted claims to re-check):\n${findings.join("\n") || "- (no recorded verdicts)"}\n${diff}`;
@@ -358,12 +359,12 @@ Inspect the change the milestone made with \`git status\` and \`git diff\` (also
 /**
  * The gates a round runs: all of the path's in round 1, afterwards only those that did not pass in the round before when
  * the working tree is known not to have changed since that round: both submissions have a snapshot and the two are equal.
- * Otherwise, also outside git, prior passes are invalidated so every gate re-runs against the changed work.
+ * A changed or missing snapshot, or a deliverable ignored by git, requires all gates to re-run.
  * Also runs every gate when the previous round was the Success Auditor's or left no verdict of a gate of the path.
  */
 function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot: { tree: string } | { error: string }): readonly GateRole[] {
-  const all: readonly GateRole[] = PATHS[project.brief.path].gates, previous = (milestone.gates ?? []).findLast((item) => item.round === round - 1);
-  if (round <= 1 || !previous || previous.success) return all;
+  const spec = PATHS[project.brief.path], all: readonly GateRole[] = spec.gates, previous = (milestone.gates ?? []).findLast((item) => item.round === round - 1);
+  if (round <= 1 || spec.artifact || !previous || previous.success) return all;
   if (!("tree" in snapshot) || previous.tree !== snapshot.tree) return all;
   const failed = previous.verdicts.filter((item) => item.verdict !== ACCEPTED[item.role]?.[0]).map((item) => item.role);
   const rerun = all.filter((gate) => failed.includes(gate));

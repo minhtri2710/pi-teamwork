@@ -107,7 +107,7 @@ The gates run at the same time and do not see each other's answers.
 | `review` | `critic`, `auditor` |
 | `math`, `math-large` | `verifier`, `critic`, `auditor` |
 
-A gate that fails to run, or gives no clear verdict, counts as a fail. A failed round goes back to the orchestrator, which has the findings fixed and submits again. In a git repository, all gates run again if the files changed since the last round; if not, only those that failed do. Outside git, pi-teamwork cannot see whether files changed, so all gates run again.
+A gate that fails to run, or gives no clear verdict, counts as a fail. A failed round goes back to the orchestrator, which has the findings fixed and submits again. In a git repository, all gates run again if the files changed since the last round; if not, only those that failed do. Without a Git snapshot, or when the deliverable is an ignored review or proof file, all gates run again because the snapshot cannot establish that the work stayed the same. ([Gate selection](../project-runner.ts#L366-L374).)
 
 After the last milestone, the **Success Auditor** checks every requirement and acceptance condition once more. Only its pass makes the project done.
 

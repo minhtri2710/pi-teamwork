@@ -1768,8 +1768,8 @@ test("a math project: a prover without owns owns proof.md, the verifier gates fi
     assert.match(await readFile(proof, "utf8"), /^2\. Induction step\.$/m);
     assert.deepEqual(state.workflows.filter((item) => !item.gate).map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["prover", [relative(session.repo, artifactPath(await session.project(), "proof.md"))]]]]);
     const gates = state.workflows.filter((item) => item.gate && !item.gate.success);
-    assert.deepEqual(gates.map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["verifier", []], ["critic", undefined], ["auditor", undefined]], [["verifier", []]]], "the verifier writes only to its scratch directory, and round 2 re-runs only it");
-    assert.deepEqual((await session.project()).milestones![0].gates!.map((round) => [round.round, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")]), [[1, false, "verifier FAIL, critic APPROVE, auditor PASS"], [2, true, "verifier PASS"], [2, true, "auditor PASS"]]);
+    assert.deepEqual(gates.map((item) => item.tasks.map((task) => [task.role, task.owns])), [[["verifier", []], ["critic", undefined], ["auditor", undefined]], [["verifier", []], ["critic", undefined], ["auditor", undefined]]], "the verifier writes only in scratch, and all gates recheck the ignored deliverable");
+    assert.deepEqual((await session.project()).milestones![0].gates!.map((round) => [round.round, round.pass, round.verdicts.map((item) => `${item.role} ${item.verdict}`).join(", ")]), [[1, false, "verifier FAIL, critic APPROVE, auditor PASS"], [2, true, "verifier PASS, critic APPROVE, auditor PASS"], [2, true, "auditor PASS"]]);
     assert.equal(seen.length, 1);
     assert.match(seen[0], /\[teamwork gate\] Milestone M1 failed its gates in round 1 of 3: verifier FAIL \(step 3 does not cover n = 0\), critic APPROVE, auditor PASS/);
     assert.match(seen[0], /### verifier \[done\]\\nStep 3 does not follow/);
