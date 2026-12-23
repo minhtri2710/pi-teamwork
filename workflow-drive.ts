@@ -283,6 +283,13 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
     const workflows = state.workflows.filter((workflow) => (workflow.status === "running" || workflow.status === "cancelling") && (!ids || ids.has(workflow.id)));
     for (const workflow of workflows) {
       cancelWorkflow(workflow);
+      // Admission checks the live job and stores the prompt and submissionId in the same commit.
+      for (const job of state.jobs) {
+        if (job.workflowId !== workflow.id || job.status !== "running" || job.submissionId !== undefined) continue;
+        job.status = "aborted";
+        job.endedAt = Date.now();
+        settleWorkflowTask(workflow, job.taskIndex, "aborted");
+      }
     }
     // Plain copies: the document's values are unreadable once the transaction settles.
     const chosen = workflows.map((workflow) => workflow.id);

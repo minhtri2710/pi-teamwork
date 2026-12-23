@@ -429,16 +429,18 @@ test("a task cancelled after its worker conversation is created settles through 
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: false, ui: { setStatus: () => {} } };
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const create = runtime.harness.createConversation.bind(runtime.harness);
+  let atStop: string | undefined;
   // The cancel lands between the creating commit and the admission of the prompt.
-  runtime.harness.createConversation = async (options, context) => { const conversation = await create(options, context); await cancelWorkflows(runtime, new Set(["w"])); return conversation; };
+  runtime.harness.createConversation = async (options, context) => { const conversation = await create(options, context); await cancelWorkflows(runtime, new Set(["w"])); atStop = (await read()).jobs[0]?.status; return conversation; };
   await runtime.harness.commit(async (tx) => { (await tx.doc(Workflows)).workflows.push({ id: "w", mode: "single", cwd: "/", status: "running", tasks: [{ role: "explorer", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "pending" }] } as any); }, BACKGROUND_CONTEXT);
-  await on.session_start({}, ctx);
   const read = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
+  await on.session_start({}, ctx);
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline && (await read()).workflows[0].status !== "cancelled") await new Promise((resolve) => setTimeout(resolve, 10));
   const state = await read();
   assert.equal(state.workflows[0].status, "cancelled");
   assert.equal(state.workflows[0].tasks[0].status, "aborted");
+  assert.equal(atStop, "aborted");
   assert.deepEqual(state.jobs.map((job) => [job.status, job.submissionId]), [["aborted", undefined]]);
   const conversation = (await runtime.harness.conversation(state.jobs[0].conversationId as never, BACKGROUND_CONTEXT))!;
   assert.deepEqual((await conversation.entries({}, 5, undefined, BACKGROUND_CONTEXT)).items, []);
@@ -1576,6 +1578,29 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
 });
 
 
+
+test("a project can resume as soon as stop returns, before its worker admits its prompt", async () => {
+  const { Workflows } = await import("./workflow-doc.ts");
+  const session = await runnerSession(async () => await turn("waiting"));
+  const { harness } = session.runtime;
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    const project = await session.project();
+    // The durable state between recording a worker and admitting its first prompt.
+    await harness.createConversation({ ownership: { kind: "ownerless" }, init: async (tx, conversationId) => {
+      const state = await tx.doc(Workflows);
+      state.workflows.push({ id: "w", project: project.name, cwd: project.cwd, mode: "single", status: "running", tasks: [{
+        role: "worker", task: "write sum.js", instructions: "", tools: ["read"], provider: project.model!.provider,
+        modelId: project.model!.modelId, thinkingLevel: "off", jobId: "j", status: "running",
+      }] });
+      state.jobs.push({ id: "j", workflowId: "w", taskIndex: 0, prompt: "write sum.js", conversationId, status: "running" });
+    } }, BACKGROUND_CONTEXT);
+    await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+    assert.equal((await session.project()).status, "stopped");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project sum-cli \(was stopped\)/);
+  } finally { await session.close(); }
+});
 
 /** An orchestrator that plans, delegates M1 and submits it, then on M2 does what onM2 answers; a resumed one submits at once. failM2 makes the M2 critic revise. */
 const resumingOrchestrator = (seen: string[], onM2: (text: string) => Promise<any>, failM2 = () => false) => async (context: any) => {
