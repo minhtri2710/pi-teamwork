@@ -37,7 +37,15 @@ export const parkedByConversation = () => groupParked(guards()?.pending("teamwor
 export const onParkedChange = (listener: () => void) => guards()?.subscribe("teamwork", listener) ?? (() => {});
 export const queueLine = (state: Readonly<WorkflowsState>) => {
   const running = state.jobs.filter((job) => job.status === "running").length;
-  const queued = state.workflows.filter((workflow) => workflow.status === "running").reduce((count, workflow) => count + (workflow.mode === "chain" ? Number(workflow.tasks.some((task) => task.status === "pending")) : workflow.tasks.filter((task) => task.status === "pending").length), 0);
+  const queued = state.workflows
+    .filter((workflow) => workflow.status === "running")
+    .reduce((
+      count, workflow) =>
+        count +
+        (workflow.mode === "chain"
+          ? Number(workflow.tasks.some((task) => task.status === "pending"))
+          : workflow.tasks.filter((task) => task.status === "pending").length),
+      0);
   return `${running} running, ${queued} queued (at most ${MAX_CONCURRENCY} at once)`;
 };
 const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
@@ -107,7 +115,14 @@ export async function waitForWorkflow(runtime: DurableRuntime, id: string, signa
       if (!workflow) return finish(new Error("Workflow record disappeared"));
       const tasks = workflow.tasks.map((task, index) => {
         const approvals = task.status === "running" ? parked.get(state.jobs.find((job) => job.id === task.jobId)?.conversationId ?? -1) ?? [] : [];
-        return approvals.length ? [`${index + 1}. ${task.role} awaiting approval:`, ...approvals.map((approval) => `   teamwork:${approval.taskId} (${replaceControlCharacters(approval.reason)}): ${preview(approval.command, 100)}`)].join("\n") : `${index + 1}. ${task.role} ${task.status}`;
+        return approvals.length
+          ? [
+              `${index + 1}. ${task.role} awaiting approval:`,
+              ...approvals.map((
+                approval) =>
+                  `   teamwork:${approval.taskId} (${replaceControlCharacters(approval.reason)}): ${preview(approval.command, 100)}`
+            )].join("\n")
+          : `${index + 1}. ${task.role} ${task.status}`;
       });
       const progress = `${workflow.status}\n${tasks.join("\n")}`;
       if (progress !== last) { last = progress; onUpdate?.({ content: [{ type: "text", text: `Teamwork ${id}: ${workflow.status} · ${queueLine(state)}\n${tasks.join("\n")}` }], details: workflow }); }
@@ -127,14 +142,27 @@ export const withDirty = (report: string, dirty: readonly string[]) => `${report
 /** A workflow's tasks as the report the model reads: each one's state, branch, gate warning and output, capped to Pi's output budget. */
 export function reportOf(workflow: Readonly<Workflow>) {
   const exchanged = workflow.messages?.length ? `\n\n${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"} exchanged.` : "";
-  const full = workflow.tasks.map((task, index) => `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`).join("\n\n") + exchanged;
+  const full =
+    workflow.tasks
+      .map((
+        task, index) =>
+          `### ${index + 1}. ${task.role} [${task.status}]${task.jobId ? ` job ${task.jobId}` : ""}${task.branch ? ` · branch ${
+            task.branch} at ${task.cwd}` : ""}${task.error ? `\nError: ${task.error}` : ""}${task.gateNote ? `\n[gate warning: ${task.gateNote}]` : ""}\n${task.output ?? "(no output)"}`
+      ).join("\n\n") + exchanged;
   return capOutput(full, "head").text;
 }
 /**
  * Stores `workflow`, starts it, and either waits for it or, for an async one, returns at once: its result then comes
  * as one follow-up message (see `deliverAsync`). The worktrees made for it go when it cannot be stored.
  */
-export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees: readonly { undo(): Promise<void> }[], signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<Workflow> | undefined, check?: (state: WorkflowsState) => void) {
+export async function launch(
+  runtime: DrivableRuntime,
+  workflow: Workflow,
+  trees: readonly { undo(): Promise<void> }[],
+  signal: AbortSignal | undefined,
+  onUpdate: AgentToolUpdateCallback<Workflow> | undefined,
+  check?: (state: WorkflowsState) => void
+) {
   try {
     await runtime.harness.commit(async (tx) => {
       const current = await tx.doc(Workflows);
@@ -145,7 +173,12 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
       // A follow-up takes a conversation only while nothing else runs or waits to run in it; checked here, in the commit that stores it, so two sends cannot both pass.
       for (const task of workflow.tasks) {
         if (task.resume === undefined) continue;
-        const busy = current.jobs.some((job) => job.conversationId === task.resume && job.status === "running") || current.workflows.some((other) => other.status === "running" && other.tasks.some((item) => item.resume === task.resume && (item.status === "pending" || item.status === "running")));
+        const busy =
+          current.jobs.some((job) => job.conversationId === task.resume && job.status === "running") ||
+          current.workflows.some((
+            other) =>
+              other.status === "running" &&
+              other.tasks.some((item) => item.resume === task.resume && (item.status === "pending" || item.status === "running")));
         if (busy) throw new Error("That worker is still running another message; wait for it, or read it with teamwork_transcript");
       }
       current.workflows.push(workflow);
@@ -186,7 +219,18 @@ export async function launch(runtime: DrivableRuntime, workflow: Workflow, trees
     })),
     ...(dirty.length ? { uncommitted: dirty } : {}),
   };
-  return { content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }], details: { mode: result.mode, workflowId: result.id, status: result.status, error: result.error, tasks: result.tasks, uncommitted: dirty }, structuredContent: structured };
+  return {
+    content: [{ type: "text" as const, text: capOutput(plain(withDirty(reportOf(result), dirty)), "head").text }],
+    details: {
+      mode: result.mode,
+      workflowId: result.id,
+      status: result.status,
+      error: result.error,
+      tasks: result.tasks,
+      uncommitted: dirty
+    },
+    structuredContent: structured
+  };
 }
 /** Checks `params`, resolves each task's role, model and owned paths, makes its worktrees and scratch directory, and builds the workflow `launch` stores. The runtime opens after the arguments pass their checks. */
 export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env: WorkflowEnv, params: WorkParams, gate?: GateTag) {
@@ -220,7 +264,20 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
     const taskLevel = task.model ? undefined : resolveLevel(env.modelRegistry, task.level, levels);
     const roleLevel = task.model || taskLevel || role.model ? undefined : resolveLevel(env.modelRegistry, role.level, levels);
     const { provider, modelId } = resolveModel(env.modelRegistry, pickModel(`${session.provider}/${session.id}`, role.model ?? roleLevel?.spec, task.model ?? taskLevel?.spec));
-    return { role: task.role, task: task.task, instructions: withRules(role.instructions, env.cwd, hasChecks ? NO_WEAKENING : undefined), tools, ...(owns ? { owns } : {}), provider, modelId, thinkingLevel: pickModel<ModelThinkingLevel>(env.thinkingLevel ?? "medium", role.thinking ?? roleLevel?.thinking, task.thinking ?? taskLevel?.thinking), status: "pending" as const };
+    return {
+      role: task.role,
+      task: task.task,
+      instructions: withRules(role.instructions, env.cwd, hasChecks ? NO_WEAKENING : undefined),
+      tools,
+      ...(owns ? { owns } : {}),
+      provider,
+      modelId,
+      thinkingLevel: pickModel<ModelThinkingLevel>(
+        env.thinkingLevel ?? "medium",
+        role.thinking ?? roleLevel?.thinking,
+        task.thinking ?? taskLevel?.thinking
+      ), status: "pending" as const
+    };
   }));
   const id = crypto.randomUUID().slice(0, 8);
   const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
@@ -236,11 +293,33 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
   for (const [index, task] of tasks.entries()) {
     task.scratch = join(task.cwd ?? env.cwd, ".teamwork", "scratch", `${id}-${index + 1}`);
     // A challenger or verifier without owned paths owns none: it writes only to its scratch directory. Any other task without owns is unrestricted.
-    const limit = !task.owns ? "" : `${task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory` : "You may edit and write only in your scratch directory"}; any other edit or write is blocked, and a command that changes another file is flagged in your report. `;
+    const limit = !task.owns
+      ? ""
+      : `${task.owns.length ? `You own ${task.owns.join(", ")}: edit and write only there and in your scratch directory`
+        : "You may edit and write only in your scratch directory"}; any other edit or write is blocked, and a command that changes another file is flagged in your report. `;
     task.instructions += `\n\n${limit}Your scratch directory is ${task.scratch}: keep helper scripts, notes and logs there, not in the repository.`;
   }
   if (hasChecks) for (const task of tasks) task.instructions += `\n\nYour answer is checked${params.testCommand?.trim() ? ` by running ${params.testCommand.trim()}` : ""}${params.review ? " and by a reviewer" : ""}.`;
-  const workflow: Workflow = { id, mode: params.mode, cwd: env.cwd, ...await launchBaseline(env.cwd), ...(gate ? { gate } : {}), ...(params.async ? { async: true } : {}), ...env.settings, ...(params.review ? { review: true, ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}), ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {}) } : {}), ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}), tasks, status: "running", startedAt: Date.now() };
+  const workflow: Workflow = {
+    id,
+    mode: params.mode,
+    cwd: env.cwd,
+    ...await launchBaseline(env.cwd),
+    ...(gate ? { gate } : {}),
+    ...(params.async ? { async: true } : {}),
+    ...env.settings,
+    ...(params.review
+      ? {
+          review: true,
+          ...(params.reviewModel ? { reviewModel: params.reviewModel } : {}),
+          ...(params.reviewThinking ? { reviewThinking: params.reviewThinking } : {})
+        }
+      : {}),
+    ...(params.testCommand?.trim() ? { testCommand: params.testCommand.trim() } : {}),
+    tasks,
+    status: "running",
+    startedAt: Date.now()
+  };
   if (peered(workflow)) { const names = peerNames(tasks); for (const [index, task] of tasks.entries()) task.instructions += peerInstructions(names[index], names); }
   return { runtime, workflow, trees };
 }
@@ -248,7 +327,17 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
 export async function delegate(runtime: DurableRuntime, project: Readonly<Project>, caller: number, params: Pick<WorkParams, "mode" | "tasks">, check: (state: WorkflowsState, workflow: Readonly<Workflow>) => void, gate?: GateTag) {
   const registry = (runtime as DrivableRuntime).modelRegistry;
   if (!registry || !project.model) throw new Error("The teamwork runtime has no model registry or the project no model");
-  const { workflow, trees } = await prepareWorkflow(async () => runtime, { cwd: project.cwd, modelRegistry: registry, model: { provider: project.model.provider, id: project.model.modelId }, thinkingLevel: project.thinking, settings: project.settings ?? {} }, { ...params, async: true }, gate);
+  const { workflow, trees } = await prepareWorkflow(
+    async () => runtime,
+    {
+      cwd: project.cwd,
+      modelRegistry: registry,
+      model: { provider: project.model.provider, id: project.model.modelId },
+      thinkingLevel: project.thinking,
+      settings: project.settings ?? {}
+    },
+    { ...params, async: true },
+    gate);
   Object.assign(workflow, { project: project.name, orchestratorConversation: caller });
   await launch(runtime, workflow, trees, undefined, undefined, (state) => check(state, workflow));
   return workflow.id;

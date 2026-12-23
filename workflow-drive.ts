@@ -77,7 +77,21 @@ export async function settleJob(runtime: DurableRuntime, job: Job) {
     const entry = status === "done" ? (await conversation.entries({ minEntryId: settled.answer!, maxEntryId: settled.answer! }, 1, undefined, BACKGROUND_CONTEXT)).items[0] : undefined;
     // An answer that stood without passing review or tests has a gate note after it, and a run whose commands wrote outside
     // its owns has ownership warnings in its tool results: the task carries both to its report.
-    const gateNote = status === "done" ? [ownershipNote(await runEntries(conversation, settled.entry ?? settled.answer!, settled.answer!)), gateNotes((await conversation.entries({ minEntryId: (settled.answer! + 1) as EntryId, order: "ascending" }, 20, undefined, BACKGROUND_CONTEXT)).items)].filter(Boolean).join("; ") || undefined : undefined;
+    const gateNote =
+      status === "done"
+        ? [
+            ownershipNote(await runEntries(conversation, settled.entry ?? settled.answer!, settled.answer!)),
+            gateNotes((
+                await conversation.entries(
+                  { minEntryId: (settled.answer! + 1) as EntryId, order: "ascending" },
+                  20,
+                  undefined,
+                  BACKGROUND_CONTEXT
+              )).items
+          )]
+            .filter(Boolean)
+            .join("; ") || undefined
+        : undefined;
     const detail = settled.status === "unanswered" && settled.detail !== undefined ? `: ${JSON.stringify(settled.detail)}` : "";
     const error = status === "failed" ? `${settled.status === "unanswered" ? settled.reason : "Worker ended without an answer"}${detail}` : undefined;
     let failedWorkflow = false, fallback: ModelFallback | undefined;
@@ -100,7 +114,21 @@ export async function settleJob(runtime: DurableRuntime, job: Job) {
       if (workflowTask?.jobId === current.id && outcome) {
         // A worker that failed on its model for a while (not a follow-up, which keeps its conversation) retries on another;
         // its job stays failed with the error. A failed workflow's task takes the job's own outcome, in settleWorkflowTask.
-        if (finalStatus === "failed" && outcome.status === "running" && workflowTask.resume === undefined && settled.status === "unanswered" && isTransientModelError(settled.reason, settled.detail) && switchTaskModel(runtime, workflowTask, `teamwork task ${current.taskIndex + 1} (${workflowTask.role}) of ${outcome.id}`, error ?? settled.reason, (event) => { fallback = event; })) return;
+        if (
+          finalStatus === "failed" &&
+          outcome.status === "running" &&
+          workflowTask.resume === undefined &&
+          settled.status === "unanswered" &&
+          isTransientModelError(settled.reason, settled.detail) &&
+          switchTaskModel(
+            runtime,
+            workflowTask,
+            `teamwork task ${current.taskIndex + 1} (${workflowTask.role}) of ${outcome.id}`,
+            error ?? settled.reason, (
+            event) => {
+              fallback = event;
+            }
+          )) return;
         if (outcome.status === "cancelling") {
           workflowTask.status = "aborted";
           workflowTask.endedAt = current.endedAt;
@@ -175,11 +203,31 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
     await conversation.commit((tx) => record(tx, task.resume!), BACKGROUND_CONTEXT);
   } else {
     const picked = await selectWorkerTools(task.tools, getAgentDir()), messaging = (runtime as DrivableRuntime).messaging;
-    const agent = await workerAgentOptions(runtime, { model: { provider: task.provider, modelId: task.modelId }, thinkingLevel: task.thinkingLevel, cwd: task.cwd ?? workflow.cwd, agentDir: getAgentDir(), instructions: task.instructions, compaction: workflow.compaction, codemode: workflow.codemode, tools: picked, ...(peered(workflow) && messaging ? { extraTools: [messaging.tool] } : {}) });
+    const agent = await workerAgentOptions(runtime, {
+      model: { provider: task.provider, modelId: task.modelId },
+      thinkingLevel: task.thinkingLevel,
+      cwd: task.cwd ?? workflow.cwd,
+      agentDir: getAgentDir(),
+      instructions: task.instructions,
+      compaction: workflow.compaction,
+      codemode: workflow.codemode,
+      tools: picked,
+      ...(peered(workflow) && messaging ? { extraTools: [messaging.tool] } : {})
+    });
     const cwd = task.cwd ?? workflow.cwd;
     if (task.scratch) { await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
-    await record(tx, conversationId, async () => { await gates?.(tx, conversationId); if (task.scratch) await ownershipInit({ cwd, scratch: task.scratch, ...(task.owns ? { owns: task.owns } : {}), peers: workflow.tasks.flatMap((peer, index) => index === taskIndex ? [] : (peer.owns ?? []).map((owned) => resolve(peer.cwd ?? workflow.cwd, owned))) })(tx, conversationId); });
+    await record(tx, conversationId, async () => {
+      await gates?.(tx, conversationId);
+      if (task.scratch)
+        await ownershipInit({
+          cwd,
+          scratch: task.scratch,
+          ...(task.owns ? { owns: task.owns } : {}),
+          peers: workflow.tasks.flatMap((peer, index) =>
+            index === taskIndex ? [] : (peer.owns ?? []).map((owned) => resolve(peer.cwd ?? workflow.cwd, owned)))
+        })(tx, conversationId);
+    });
   } }, BACKGROUND_CONTEXT);
   }
   void settleJob(runtime, job).catch(() => {});

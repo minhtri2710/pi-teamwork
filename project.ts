@@ -22,8 +22,12 @@ const FABRICATION = "fabricated output (results, logs or test outcomes the work 
 /** The rule each mode holds work to, one paragraph each, for the request and the later gates. */
 export const MODE_RULES: Record<IntegrityMode, string> = {
   development: `Development: flag only ${FABRICATION}. Libraries, open-source code, external tools and reading the test source are all allowed.`,
-  demo: `Demo: flag ${FABRICATION}. In addition, the core logic is written for this project: no copying core logic from open source, no delegating core work to external tools, and no reading test source to reverse-engineer expected behavior. Prebuilt libraries and frameworks are allowed.`,
-  benchmark: `Benchmark: flag ${FABRICATION}. In addition, no copying core logic from open source, no delegating core work to external tools, and no reading test source to reverse-engineer expected behavior; and the implementation is fully independent, written from scratch with the language's standard library only, with no prebuilt libraries or frameworks.`,
+  demo: `Demo: flag ${FABRICATION}. In addition, the core logic is written for this project: no copying core logic from open source, no\
+ delegating core work to external tools, and no reading test source to reverse-engineer expected behavior.\
+ Prebuilt libraries and frameworks are allowed.`,
+  benchmark: `Benchmark: flag ${FABRICATION}. In addition, no copying core logic from open source, no delegating core work to external tools, and no\
+ reading test source to reverse-engineer expected behavior; and the implementation is fully independent, written\
+ from scratch with the language's standard library only, with no prebuilt libraries or frameworks.`,
 };
 
 export type Purpose = "demo" | "production" | "eval" | "exploration";
@@ -59,28 +63,111 @@ export type PathSpec = {
   tournament?: { contestant: TeamRole; judge: TeamRole; rounds: number };
 };
 const CODE_CHECKS: Partial<Record<GateRole, string>> = {
-  critic: "Review the change for correctness and completeness against the milestone goal and its requirements. REVISE only for a requirement the change misses or a likely, harmful bug the change introduces; a defect that HEAD already has, or a rare or theoretical edge case, goes under Risk Notes and does not revise. Report each finding with file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
-  challenger: "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under test. FAIL only for a reproducible regression or bug the milestone's change introduced, or a requirement of the milestone it violates. A defect that HEAD already has (pre-existing), or an edge case unlikely in this project's use (extreme sizes, malformed encodings, platform quirks no requirement names), goes under Risk Notes and does not fail. From round 2 on, first re-run the cases that failed in the previous round, then target the diff since that round; do not hunt new remote edge cases in code the diff did not touch. Report each failing case with the command that reproduces it, then the Risk Notes, then end with `VERDICT: PASS`, or `VERDICT: FAIL` when a case of the kind above fails.",
-  auditor: "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests really ran and were not mocked, skipped or weakened. Judge only the evidence and the integrity mode: FAIL when a claimed command does not reproduce its claimed result, a test did not really run or was mocked, skipped or weakened, or the work breaks the integrity mode. A behaviour bug or a missing edge case is the critic's and the challenger's to judge: list it under Risk Notes, never FAIL for it.",
+  critic:
+    "Review the change for correctness and completeness against the milestone goal and its requirements. REVISE only" +
+      " for a requirement the change misses or a likely, harmful bug the change introduces; a defect that HEAD already" +
+      " has, or a rare or theoretical edge case, goes under Risk Notes and does not revise. Report each finding with" +
+      " file:line, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+  challenger:
+    "Write adversarial tests of the change in your scratch directory only, and run them; never edit the code under" +
+      " test. FAIL only for a reproducible regression or bug the milestone's change introduced, or a requirement of the" +
+      " milestone it violates. A defect that HEAD already has (pre-existing), or an edge case unlikely in this" +
+      " project's use (extreme sizes, malformed encodings, platform quirks no requirement names), goes under Risk Notes" +
+      " and does not fail. From round 2 on, first re-run the cases that failed in the previous round, then target the" +
+      " diff since that round; do not hunt new remote edge cases in code the diff did not touch. Report each failing" +
+      " case with the command that reproduces it, then the Risk Notes, then end with `VERDICT: PASS`, or `VERDICT:" +
+      " FAIL` when a case of the kind above fails.",
+  auditor:
+    "Re-run the commands the evidence claims and compare their real output with the claims; make sure the tests" +
+      " really ran and were not mocked, skipped or weakened. Judge only the evidence and the integrity mode: FAIL when" +
+      " a claimed command does not reproduce its claimed result, a test did not really run or was mocked, skipped or" +
+      " weakened, or the work breaks the integrity mode. A behaviour bug or a missing edge case is the critic's and the" +
+      " challenger's to judge: list it under Risk Notes, never FAIL for it.",
 };
 const MATH_CHECKS: Partial<Record<GateRole, string>> = {
-  verifier: "Check every step of proof.md in order: each follows from the statement's assumptions and the steps before it, and every computation is right. Search for counterexamples to the statement and to each lemma with scripts in your scratch directory only, and run them; never edit proof.md. Report the first step that does not hold, and each counterexample with the command that finds it, then end with `VERDICT: PASS` when every step holds and no counterexample is found, else `VERDICT: FAIL`.",
-  critic: "Judge proof.md as a proof of the request's statement: it proves exactly that statement (not a weaker or special case), states every assumption, has no gap a reader must fill, and reads clearly. Report each gap with its step, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
-  auditor: "Re-run every computation and script that proof.md and the evidence cite, and compare their real output with the claims; a claimed check that was not run, or whose output differs, fails. Judge only that evidence and the integrity mode: a wrong step or a gap in the proof is the verifier's and the critic's to judge, so list it under Risk Notes, never FAIL for it.",
+  verifier:
+    "Check every step of proof.md in order: each follows from the statement's assumptions and the steps before it," +
+      " and every computation is right. Search for counterexamples to the statement and to each lemma with scripts in" +
+      " your scratch directory only, and run them; never edit proof.md. Report the first step that does not hold, and" +
+      " each counterexample with the command that finds it, then end with `VERDICT: PASS` when every step holds and no" +
+      " counterexample is found, else `VERDICT: FAIL`.",
+  critic:
+    "Judge proof.md as a proof of the request's statement: it proves exactly that statement (not a weaker or special" +
+      " case), states every assumption, has no gap a reader must fill, and reads clearly. Report each gap with its" +
+      " step, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+  auditor:
+    "Re-run every computation and script that proof.md and the evidence cite, and compare their real output with the" +
+      " claims; a claimed check that was not run, or whose output differs, fails. Judge only that evidence and the" +
+      " integrity mode: a wrong step or a gap in the proof is the verifier's and the critic's to judge, so list it" +
+      " under Risk Notes, never FAIL for it.",
 };
 const CODE_TEAM: readonly TeamRole[] = ["explorer", "worker", "critic", "challenger", "auditor"];
 export const PATHS: Record<ExecutionPath, PathSpec> = {
-  "general": { id: "general", label: "General (distributed coding)", bestFor: "multi-file software work, large-scale refactoring, systems simulation and research", signal: "the default", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "orchestrator", delegate: { parallel: true } },
-  "iterative": { id: "iterative", label: "Iterative coding", bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed", signal: "an explicit ask to keep it small or focused, or one self-contained change", roles: CODE_TEAM, gates: ["critic", "challenger", "auditor"], checks: CODE_CHECKS, plan: "single", delegate: { parallel: false, writers: 1 } },
+  "general": {
+    id: "general",
+    label: "General (distributed coding)",
+    bestFor: "multi-file software work, large-scale refactoring, systems simulation and research",
+    signal: "the default",
+    roles: CODE_TEAM,
+    gates: ["critic", "challenger", "auditor"],
+    checks: CODE_CHECKS,
+    plan: "orchestrator",
+    delegate: { parallel: true }
+  },
+  "iterative": {
+    id: "iterative",
+    label: "Iterative coding",
+    bestFor: "one self-contained change: a bug fix, a small feature or a contained refactor, which is not decomposed",
+    signal: "an explicit ask to keep it small or focused, or one self-contained change",
+    roles: CODE_TEAM,
+    gates: ["critic", "challenger", "auditor"],
+    checks: CODE_CHECKS,
+    plan: "single",
+    delegate: { parallel: false, writers: 1 }
+  },
   "review": {
-    id: "review", label: "Document Review", bestFor: "multi-angle critique and synthesis of papers, RFCs and design docs", signal: "a review request: review this paper, critique this design doc", roles: ["explorer", "reviewer", "synthesizer", "critic", "auditor"], gates: ["critic", "auditor"], artifact: "review.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { synthesizer: "only" } },
+    id: "review",
+    label: "Document Review",
+    bestFor: "multi-angle critique and synthesis of papers, RFCs and design docs",
+    signal: "a review request: review this paper, critique this design doc",
+    roles: ["explorer", "reviewer", "synthesizer", "critic", "auditor"],
+    gates: ["critic", "auditor"],
+    artifact: "review.md",
+    plan: "orchestrator",
+    delegate: { parallel: true, artifactOwners: { synthesizer: "only" } },
     checks: {
-      critic: "Judge review.md as a review of the source document: it covers correctness, clarity, novelty and risks, each finding is specific and quotes the text it is about with its location, and nothing important in the document is missed. Report each gap, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
+      critic:
+        "Judge review.md as a review of the source document: it covers correctness, clarity, novelty and risks, each" +
+          " finding is specific and quotes the text it is about with its location, and nothing important in the document is" +
+          " missed. Report each gap, then end with `VERDICT: APPROVE` or `VERDICT: REVISE`.",
       auditor: "Check every claim of review.md against the source document: each quote appears there at the location given, and each finding is supported by the text it cites. Name each claim that does not hold.",
     },
   },
-  "math": { id: "math", label: "Math / Proof", bestFor: "mathematical problem solving, formal bounds and theorem proving", signal: "a math prompt: prove a theorem, derive or verify a bound", roles: ["explorer", "prover", "verifier", "critic", "auditor"], gates: ["verifier", "critic", "auditor"], checks: MATH_CHECKS, artifact: "proof.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { prover: "default" } } },
-  "math-large": { id: "math-large", label: "Math / Proof (Large Team)", bestFor: "tournaments of provers on hard conjectures and combinatorial search", signal: "an explicit scale signal such as use a very large team of agents, after the user confirms its token cost", roles: ["prover", "judge", "verifier", "critic", "auditor"], gates: ["verifier", "critic", "auditor"], checks: MATH_CHECKS, artifact: "proof.md", plan: "orchestrator", delegate: { parallel: true, artifactOwners: { prover: "default" } }, tournament: { contestant: "prover", judge: "judge", rounds: 3 } },
+  "math": {
+    id: "math",
+    label: "Math / Proof",
+    bestFor: "mathematical problem solving, formal bounds and theorem proving",
+    signal: "a math prompt: prove a theorem, derive or verify a bound",
+    roles: ["explorer", "prover", "verifier", "critic", "auditor"],
+    gates: ["verifier", "critic", "auditor"],
+    checks: MATH_CHECKS,
+    artifact: "proof.md",
+    plan: "orchestrator",
+    delegate: { parallel: true, artifactOwners: { prover: "default" } }
+  },
+  "math-large": {
+    id: "math-large",
+    label: "Math / Proof (Large Team)",
+    bestFor: "tournaments of provers on hard conjectures and combinatorial search",
+    signal: "an explicit scale signal such as use a very large team of agents, after the user confirms its token cost",
+    roles: ["prover", "judge", "verifier", "critic", "auditor"],
+    gates: ["verifier", "critic", "auditor"],
+    checks: MATH_CHECKS,
+    artifact: "proof.md",
+    plan: "orchestrator",
+    delegate: { parallel: true, artifactOwners: { prover: "default" } },
+    tournament: { contestant: "prover", judge: "judge", rounds: 3 }
+  },
 };
 
 /**

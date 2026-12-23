@@ -35,15 +35,37 @@ function gateSummary(milestone: Readonly<Milestone>, running: Readonly<ProjectWo
  */
 export function projectLines(project: Readonly<Project>, workflows: readonly ProjectWorkflow[], now: number, current: readonly DetailLine[] = []): DetailLine[] {
   const running = currentWorkflow(project, workflows), milestones = project.milestones ?? [];
-  const lines: DetailLine[] = [{ kind: "header", text: [`◆ ${project.name}`, projectProgress(project), project.mode, ...(project.startedAt === undefined ? [] : [formatElapsed((project.endedAt ?? now) - project.startedAt)])].join(" · ") }];
+  const lines: DetailLine[] = [
+    {
+      kind: "header",
+      text: [
+        `◆ ${project.name}`,
+        projectProgress(project),
+        project.mode,
+        ...(project.startedAt === undefined ? [] : [formatElapsed((project.endedAt ?? now) - project.startedAt)])
+      ].join(" · ")
+    }
+  ];
   if (project.model) lines.push({ kind: "detail", text: `Model    ${project.model.provider}/${project.model.modelId}${project.thinking ? ` (${project.thinking})` : ""}` });
   if (project.status === "failed") lines.push({ kind: "error", text: `Error    ${project.error ?? "No reason given."}` });
-  if (project.status === "blocked") lines.push({ kind: "warning", text: `Blocked  ${project.blocker?.reason ?? "No reason given."}` }, { kind: "warning", text: `Needs    ${project.blocker?.needs ?? "Not stated."}` }, { kind: "detail", text: `Resume   /teamwork resume ${project.name} [note]` });
+  if (project.status === "blocked")
+    lines.push(
+      { kind: "warning", text: `Blocked  ${project.blocker?.reason ?? "No reason given."}` },
+      { kind: "warning", text: `Needs    ${project.blocker?.needs ?? "Not stated."}` },
+      { kind: "detail", text: `Resume   /teamwork resume ${project.name} [note]` });
   lines.push(BLANK, { kind: "section", text: "Milestones" });
   if (!milestones.length) lines.push({ kind: "pending", text: `  ${MARK.pending} no plan yet` });
   for (const milestone of milestones) {
     // An open milestone of a project that ended is not running any more.
-    const status = milestone.status !== "running" || project.status === "running" ? milestone.status : project.status === "failed" ? "failed" : project.status === "blocked" ? "approval" : "aborted", summary = gateSummary(milestone, running);
+    const status =
+        milestone.status !== "running" || project.status === "running"
+          ? milestone.status
+          : project.status === "failed"
+            ? "failed"
+            : project.status === "blocked"
+              ? "approval"
+              : "aborted",
+      summary = gateSummary(milestone, running);
     lines.push({ kind: status, text: `  ${MARK[status]} ${milestone.id} ${milestone.title}${summary ? ` · ${summary}` : ""}` });
     // Without the running workflow's own section, its id still links the milestone to it.
     if (running && !current.length && milestone.id === project.current) lines.push({ kind: "running", text: `    ${MARK.running} workflow ${running.id} · ${workflowKind(running)}` });
@@ -60,7 +82,12 @@ const LINE_KIND: Record<Project["status"], DetailLine["kind"]> = { draft: "pendi
 /** An ended project in one line: `✗ name · M2/3 · failed · 3h05m ago · <its error's first line, cut short>`. */
 export function projectLine(project: Readonly<Project>, now: number): DetailLine {
   const kind = LINE_KIND[project.status], error = project.error?.split("\n").find((line) => line.trim())?.trim();
-  const text = [`${MARK[kind as keyof typeof MARK] ?? MARK.pending} ${project.name}`, projectProgress(project), `${formatElapsed(now - (project.endedAt ?? project.createdAt))} ago`, ...(error ? [error.length > 120 ? `${error.slice(0, 119)}…` : error] : [])].join(" · ");
+  const text = [
+    `${MARK[kind as keyof typeof MARK] ?? MARK.pending} ${project.name}`,
+    projectProgress(project),
+    `${formatElapsed(now - (project.endedAt ?? project.createdAt))} ago`,
+    ...(error ? [error.length > 120 ? `${error.slice(0, 119)}…` : error] : [])
+  ].join(" · ");
   return { kind, text: replaceControlCharacters(text) };
 }
 /** Whether status shows a project in full: one that is not over (draft, approved, running, blocked), or the newest one. */

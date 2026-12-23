@@ -81,12 +81,28 @@ export function cancelWorkflow(workflow: WorkflowState) {
 export const MARK: Record<WorkflowTask["status"] | "approval", string> = { pending: "○", running: "●", done: "✓", failed: "✗", aborted: "–", approval: "!" };
 /** One line of a task: paths by their last segment, so the line says what the task does; the widget cuts it to the screen. */
 // A path starts at a token boundary (the text's start, whitespace or an opening bracket or quote), so a URL is left whole.
-export const brief = (task: string) => task.replace(/\s+/g, " ").replace(/(^|[\s("'\[{=])(?:~|\.{0,2})?(?:\/?[^\s/:("'\[\{=]+\/)+([^\s/]+)/g, (match, lead: string, name: string, offset: number, text: string) => /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text.slice(offset + lead.length)) ? match : lead + name);
+export const brief = (task: string) =>
+  task
+    .replace(/\s+/g, " ")
+    .replace(
+      /(^|[\s("'\[{=])(?:~|\.{0,2})?(?:\/?[^\s/:("'\[\{=]+\/)+([^\s/]+)/g,
+      (match, lead: string, name: string, offset: number, text: string) =>
+        /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text.slice(offset + lead.length)) ? match : lead + name);
 
 /** Each task's role, numbered `#k` (its order among that role) only when the role repeats in the workflow. */
-export const taskNames = (tasks: readonly { role: string }[]) => tasks.map((task, index) => tasks.filter((other) => other.role === task.role).length > 1 ? `${task.role} #${tasks.slice(0, index).filter((other) => other.role === task.role).length + 1}` : task.role);
+export const taskNames = (tasks: readonly { role: string }[]) =>
+  tasks.map((task, index) =>
+    tasks.filter((other) => other.role === task.role).length > 1
+      ? `${task.role} #${tasks.slice(0, index).filter((other) => other.role === task.role).length + 1}`
+      : task.role);
 /** A workflow's roles, each once in the order they first appear, with a `×n` when a role has several tasks: `explorer, worker ×2`. */
-export const rolesSummary = (tasks: readonly { role: string }[]) => [...new Set(tasks.map((task) => task.role))].map((role) => { const count = tasks.filter((task) => task.role === role).length; return count > 1 ? `${role} ×${count}` : role; }).join(", ");
+export const rolesSummary = (tasks: readonly { role: string }[]) =>
+  [...new Set(tasks.map((task) => task.role))]
+    .map((role) => {
+      const count = tasks.filter((task) => task.role === role).length;
+      return count > 1 ? `${role} ×${count}` : role;
+    })
+    .join(", ");
 /** The parts of the checklist that take their own colour; `paint` wraps one whole segment of a line. */
 export type ChecklistKind = "header" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "more";
 export type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; project?: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] };
@@ -98,7 +114,16 @@ export type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; pro
  * task: its mark, role, time and what it does, or why it failed. `approval` gives the command a running task's worker
  * waits on, when pi-guards parked one. The first line ends in `· /teamwork`. Empty once no project or workflow runs.
  */
-export function checklist(workflows: readonly ChecklistWorkflow[], options: { now: number; paint?: (kind: ChecklistKind, text: string) => string; approval?: (workflowId: string, index: number) => string | undefined; max?: number; projects?: readonly { name: string; head: string }[] }): string[] {
+export function checklist(
+  workflows: readonly ChecklistWorkflow[],
+  options: {
+    now: number;
+    paint?: (kind: ChecklistKind, text: string) => string;
+    approval?: (workflowId: string, index: number) => string | undefined;
+    max?: number;
+    projects?: readonly { name: string; head: string }[]
+  }
+): string[] {
   const { now, paint = (_kind, text) => text, approval = () => undefined, max = 7, projects = [] } = options;
   const lines: string[] = [], active = workflows.filter((item) => item.status === "running" || item.status === "cancelling");
   for (const project of projects) {
@@ -114,7 +139,15 @@ export function checklist(workflows: readonly ChecklistWorkflow[], options: { no
     const parked = workflow.tasks.map((task, index) => task.status === "running" ? approval(workflow.id, index) : undefined);
     const waiting = parked.filter((command) => command !== undefined).length;
     const failed = count("failed", "aborted"), queued = count("pending");
-    const head = [`${MARK.running} ${workflow.id}`, workflow.mode, `${count("done")}/${workflow.tasks.length} done`, ...(failed ? [`${failed} failed`] : []), ...(workflow.startedAt === undefined ? [] : [formatElapsed(now - workflow.startedAt)]), ...(queued ? [`${queued} queued`] : []), ...(workflow.status === "cancelling" ? ["cancelling"] : [])].join(" · ");
+    const head = [
+      `${MARK.running} ${workflow.id}`,
+      workflow.mode,
+      `${count("done")}/${workflow.tasks.length} done`,
+      ...(failed ? [`${failed} failed`] : []),
+      ...(workflow.startedAt === undefined ? [] : [formatElapsed(now - workflow.startedAt)]),
+      ...(queued ? [`${queued} queued`] : []),
+      ...(workflow.status === "cancelling" ? ["cancelling"] : [])
+    ].join(" · ");
     lines.push(paint("header", indent + head) + (waiting ? paint("approval", ` · ${waiting} awaiting approval`) : ""));
     const labels = taskNames(workflow.tasks), nameWidth = Math.max(0, ...labels.map((label) => label.length)), names = labels.map((label) => label.padEnd(nameWidth));
     const time = (task: ChecklistWorkflow["tasks"][number]) => task.status === "pending" ? "queued" : task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);

@@ -115,7 +115,16 @@ export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
 export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>): Promise<DetailLine[]> {
   const now = Date.now();
   const lines: DetailLine[] = [
-    { kind: "header", text: [`Workflow ${workflow.id}`, workflow.mode, workflow.status, ...(workflow.project ? [`${workflow.project} ${workflowKind(workflow)}`] : []), ...(workflow.messages?.length ? [`${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}`] : [])].join(" · ") },
+    {
+      kind: "header",
+      text: [
+        `Workflow ${workflow.id}`,
+        workflow.mode,
+        workflow.status,
+        ...(workflow.project ? [`${workflow.project} ${workflowKind(workflow)}`] : []),
+        ...(workflow.messages?.length ? [`${workflow.messages.length} peer message${workflow.messages.length === 1 ? "" : "s"}`] : [])
+      ].join(" · ")
+    },
     { kind: "detail", text: `Queue    ${queueLine(state)}` },
     ...(workflow.review && workflow.reviewModel ? [{ kind: "detail" as const, text: `Review   ${workflow.reviewModel}${workflow.reviewThinking ? ` (${workflow.reviewThinking})` : ""}` }] : []),
   ];
@@ -126,7 +135,12 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     const job = state.jobs.find((item) => item.id === task.jobId);
     const approvals = job && task.status === "running" ? parked.get(job.conversationId) ?? [] : [];
     const time = task.startedAt === undefined ? "" : formatElapsed((task.status === "running" ? now : task.endedAt ?? now) - task.startedAt);
-    lines.push({ kind: approvals.length ? "approval" : task.status, text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval" : task.status}${time ? `  ${time}` : ""}  ${task.provider}/${task.modelId}${task.thinkingLevel ? ` (${task.thinkingLevel})` : ""}`, ...(job ? { dim: `job ${job.id}` } : {}) });
+    lines.push({
+      kind: approvals.length ? "approval" : task.status,
+      text: `${MARK[approvals.length ? "approval" : task.status]} ${names[index]}  ${approvals.length ? "awaiting approval"
+        : task.status}${time ? `  ${time}` : ""}  ${task.provider}/${task.modelId}${task.thinkingLevel ? ` (${task.thinkingLevel})` : ""}`,
+      ...(job ? { dim: `job ${job.id}` } : {})
+    });
     if (task.status === "pending") lines.push({ kind: "detail", text: `   ${brief(task.task)}` });
     if (task.error) lines.push({ kind: "failed", text: `   ${task.error}` });
     if (task.attemptedModels?.length) lines.push({ kind: "detail", text: `   on ${task.provider}/${task.modelId} after a temporary error on ${task.attemptedModels.join(", ")}` });
@@ -159,7 +173,17 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   const recent = id || !state ? [] : recentProjects(state);
   // An ended project other than the newest is one line; those lines come together after the projects shown in full.
   const full = recent.filter((project, index) => shownInFull(project, index === 0)), ended = recent.filter((project) => !full.includes(project));
-  const projects = [...full.map((project) => plainDetail(projectLines(project, state!.workflows, now))), ...(ended.length ? [plainDetail([{ kind: "section", text: "Ended projects (/teamwork archive <name> hides one)" }, ...ended.map((project) => projectLine(project, now))])] : [])];
+  const projects = [
+    ...full.map((project) => plainDetail(projectLines(project, state!.workflows, now))),
+    ...(ended.length
+      ? [
+          plainDetail([
+            { kind: "section", text: "Ended projects (/teamwork archive <name> hides one)" },
+            ...ended.map((project) => projectLine(project, now))
+          ])
+        ]
+      : [])
+  ];
   if (!state?.workflows.length) return capOutput(projects.length ? projects.join("\n\n") : "No teamwork workflows.", "head").text;
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
@@ -169,7 +193,9 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
 }
 const PANE_WORKFLOWS = 10;
 const PROJECT_MARK: Record<Project["status"], string> = { draft: MARK.pending, approved: MARK.pending, running: MARK.running, blocked: MARK.approval, done: MARK.done, failed: MARK.failed, stopped: MARK.aborted };
-/** The pane's view, newest first: each recent project with its shown workflows indented under it, then the shown workflows of no listed project. Shown are the latest ten workflows and any older one still active. A project row stops the project; its workflows keep their own rows. */
+/** The pane's view, newest first: each recent project with its shown workflows indented under it, then the shown
+ * workflows of no listed project. Shown are the latest ten workflows and any older one still active. A project row
+ * stops the project; its workflows keep their own rows. */
 export function paneSource(runtime: DrivableRuntime) {
   const host = guards();
   return {
@@ -188,9 +214,23 @@ export function paneSource(runtime: DrivableRuntime) {
           active: isActive(workflow),
           mark: workflow.status === "done" ? MARK.done : workflow.status === "failed" ? MARK.failed : workflow.status === "cancelled" ? MARK.aborted : MARK.running,
           // Under its project a workflow is named by what it does there; the roles are in its detail.
-          title: child ? [`${workflow.id}  ${workflowKind(workflow)}`, ...elapsed].join(" · ") : [`${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`, rolesSummary(workflow.tasks), ...elapsed].join(" · "),
+          title: child
+            ? [`${workflow.id}  ${workflowKind(workflow)}`, ...elapsed].join(" · ")
+            : [
+                `${workflow.id} ${workflow.mode} ${workflow.tasks.filter((task) => task.status === "done").length}/${workflow.tasks.length}`,
+                rolesSummary(workflow.tasks),
+                ...elapsed
+              ].join(" · "),
           cwd: workflow.cwd,
-          parked: workflow.tasks.flatMap((task) => { const job = state.jobs.find((item) => item.id === task.jobId); return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({ taskId: call.taskId, command: call.command })); }).sort((a, b) => a.taskId - b.taskId),
+          parked: workflow.tasks
+            .flatMap((task) => {
+              const job = state.jobs.find((item) => item.id === task.jobId);
+              return (job && task.status === "running" ? parked.get(job.conversationId) ?? [] : []).map((call) => ({
+                taskId: call.taskId,
+                command: call.command
+              }));
+            })
+            .sort((a, b) => a.taskId - b.taskId),
           ...(child ? { project: workflow.project } : {}),
         };
       };
@@ -198,7 +238,17 @@ export function paneSource(runtime: DrivableRuntime) {
       // Each project, then its own workflows indented under it; a running workflow's parked calls are answered on the project row too.
       return [...projects.flatMap((project) => {
         const children = rows.filter((item) => item.project === project.name), running = currentWorkflow(project, state.workflows);
-        return [{ id: PROJECT_ROW + project.name, active: project.status === "running", mark: PROJECT_MARK[project.status], title: `${project.name}  ${projectProgress(project)}`, cwd: project.cwd, parked: children.find((item) => item.id === running?.id)?.parked ?? [] }, ...children];
+        return [
+          {
+            id: PROJECT_ROW + project.name,
+            active: project.status === "running",
+            mark: PROJECT_MARK[project.status],
+            title: `${project.name}  ${projectProgress(project)}`,
+            cwd: project.cwd,
+            parked: children.find((item) => item.id === running?.id)?.parked ?? []
+          },
+          ...children
+        ];
       }), ...rows.filter((item) => item.project === undefined)];
     },
     subscribe: (listener: () => void) => {

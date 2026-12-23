@@ -11,7 +11,15 @@ export const plainDetail = (lines: readonly DetailLine[]) => lines.map((line) =>
 
 /** The id prefix of a project's row: `project:<name>`. Its stop stops the project, not one workflow. */
 export const PROJECT_ROW = "project:";
-export type PaneWorkflow = Omit<PaneRow, "label"> & { title: string; /** The row's status mark; a parked call shows `!` instead. */ mark: string; /** Shown dim on the rule above the detail. */ cwd: string; /** Set on a workflow listed under its project's row: the project's name. */ project?: string };
+export type PaneWorkflow = Omit<PaneRow, "label"> & {
+  title: string;
+  /** The row's status mark; a parked call shows `!` instead. */
+  mark: string;
+  /** Shown dim on the rule above the detail. */
+  cwd: string;
+  /** Set on a workflow listed under its project's row: the project's name. */
+  project?: string
+};
 export type PaneSource = {
   load(): Promise<PaneWorkflow[]>;
   /** Calls `listener` when workflows or their parked calls change; returns the unsubscribe. */
@@ -24,7 +32,19 @@ export type PaneSource = {
   cancel(id: string): Promise<void>;
 };
 
-const COLORS: Record<DetailKind, string> = { header: "accent", error: "error", running: "accent", done: "success", failed: "error", aborted: "muted", pending: "muted", approval: "warning", detail: "dim", warning: "warning", section: "muted" };
+const COLORS: Record<DetailKind, string> = {
+  header: "accent",
+  error: "error",
+  running: "accent",
+  done: "success",
+  failed: "error",
+  aborted: "muted",
+  pending: "muted",
+  approval: "warning",
+  detail: "dim",
+  warning: "warning",
+  section: "muted"
+};
 const RULE_CWD = 40;
 
 /** A detail line wrapped to `width`: continuation rows keep the line's indent, and its dim part follows on the last row when it fits. */

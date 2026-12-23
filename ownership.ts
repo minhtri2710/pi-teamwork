@@ -104,7 +104,11 @@ export const changedPaths = (before: Readonly<Record<string, string>>, after: Re
 
 /** The diagnostic code of a checked call that changed paths outside the task's owns. */
 export const OWNERSHIP_CODE = "teamwork_ownership";
-const ownershipWarning = (paths: readonly string[]): ToolDiagnostic => ({ severity: "warn", code: OWNERSHIP_CODE, message: `Teamwork ownership: this command changed ${paths.join(", ")} outside the paths you own. Revert them or report why.` });
+const ownershipWarning = (paths: readonly string[]): ToolDiagnostic => ({
+  severity: "warn",
+  code: OWNERSHIP_CODE,
+  message: `Teamwork ownership: this command changed ${paths.join(", ")} outside the paths you own. Revert them or report why.`
+});
 const FLAGGED = /^Teamwork ownership: this command changed (.*) outside the paths you own\./;
 /** The report's note for the ownership warnings among a run's tool results, every path once; undefined without one. */
 export function ownershipNote(entries: readonly EntryRecord[]): string | undefined {
@@ -118,7 +122,15 @@ const present = (path: string) => { try { lstatSync(path); return true; } catch 
 const toolPath = (name: string, path: string, cwd: string) => (name === "edit" ? readPaths(path, cwd).find(present) : undefined) ?? writtenPath(path, cwd);
 
 /** Per-conversation limits, written when the worker's conversation is created; a fork keeps its parent's. `owns` unset: unrestricted. `peers`: the absolute owned paths of the workflow's other tasks. */
-const Ownership = defineDoc<{ cwd?: string; scratch?: string; owns?: string[]; peers?: string[] } & Record<string, JsonValue>>({ kind: "teamwork.ownership", version: 1, scope: "conversation", history: "latest", fork: "current", initial: () => ({}), checkpointWhen: () => false });
+const Ownership = defineDoc<{ cwd?: string; scratch?: string; owns?: string[]; peers?: string[] } & Record<string, JsonValue>>({
+  kind: "teamwork.ownership",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "current",
+  initial: () => ({}),
+  checkpointWhen: () => false
+});
 
 export type OwnershipConfig = { cwd: string; scratch: string; owns?: readonly string[]; peers?: readonly string[] };
 /** For `createConversation()`'s `init`: `owns` repo-relative to `cwd`, `[]` allows only the scratch directory; `peers` absolute. */
@@ -155,7 +167,10 @@ export function createOwnershipExtension(): Extension {
         if (typeof raw !== "string") return undefined;
         const path = toolPath(call.name, raw, config.cwd);
         if (mayWrite(path, config.owns.map((owned) => resolve(config.cwd!, owned)), config.scratch)) return undefined;
-        return { block: `Blocked by teamwork ownership: ${raw} is outside ${config.owns.length ? `the paths this task owns (${config.owns.join(", ")}) and ` : ""}its scratch directory ${config.scratch}. Write only there; report what else needs changing instead.` };
+        return {
+          block: `Blocked by teamwork ownership: ${raw} is outside ${config.owns.length ? `the paths this task owns (${config
+            .owns.join(", ")}) and ` : ""}its scratch directory ${config.scratch}. Write only there; report what else needs changing instead.`
+        };
       },
       afterTool: async (call, result, api, context) => {
         if (!checked(call)) return undefined;
