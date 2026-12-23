@@ -227,11 +227,11 @@ export function validateBrief(brief: ProjectBrief): string[] {
 /** A gate's verdict: the word it ended with (or why it has none) and whether it passes. */
 export type Verdict = { verdict: string; pass: boolean };
 /**
- * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins, and only `pass` passes. `fail`, an
- * unknown word or no verdict at all (also no answer, as a failed or aborted task leaves) fails: gates fail closed.
+ * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins. Only the leading status counts; contradictory evidence cannot turn a failure into a pass.
  */
 export function parseVerdict(text: string | undefined, [pass, fail]: readonly [string, string]): Verdict {
-  const word = [...(text ?? "").matchAll(/^[\s>*_`#-]*VERDICT\s*:\s*[*_`]*\s*([A-Za-z]+)/gim)].at(-1)?.[1].toUpperCase();
+  const line = [...(text ?? "").matchAll(/^[ \t>*_`#-]*VERDICT[*_` \t]*:(.*)$/gim)].at(-1)?.[1];
+  const word = line?.match(/^[ \t*_`]*([A-Za-z]+)[*_` \t]*$/)?.[1].toUpperCase();
   return { verdict: word === undefined ? "missing" : word === pass || word === fail ? word : `unknown ${word}`, pass: word === pass };
 }
 
@@ -250,7 +250,13 @@ export function parseSummary(text: string | undefined): string | undefined {
  */
 export function parseItems(text: string | undefined, ids: readonly string[]): { id: string; verdict: string }[] {
   const lines = (text ?? "").split("\n");
-  return ids.map((id) => ({ id, verdict: lines.map((line) => new RegExp(`^[\\s>*_\`|#-]*${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*\\b(PASS|FAIL)\\b`).exec(line)?.[1]).filter(Boolean).at(-1) ?? "missing" }));
+  return ids.map((id) => {
+    const label = new RegExp(`^[\\s>*_\`|#-]*${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[*_\`\\s]*[:|]`);
+    const line = lines.findLast((line) => label.test(line));
+    const status = line?.replace(label, "").match(/^[\s*_`]*(PASS|FAIL)[*_`]*(?=$|[\s,|])/);
+    const ambiguous = status?.[1] === "PASS" && /\bFAIL\b|^\s*[?/]/.test(status.input!.slice(status[0].length));
+    return { id, verdict: ambiguous ? "missing" : status?.[1] ?? "missing" };
+  });
 }
 
 /** One line of a table cell: pipes escaped, line breaks folded. */

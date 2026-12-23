@@ -111,7 +111,7 @@ The gates run at the same time and do not see each other's answers.
 
 A gate that fails to run, or gives no clear verdict, counts as a fail. A failed round goes back to the orchestrator, which has the findings fixed and submits again. In a git repository, all gates run again if the files changed since the last round; if not, only those that failed do. Without a Git snapshot, or when the deliverable is an ignored review or proof file, all gates run again because the snapshot cannot establish that the work stayed the same.
 
-After the last milestone, the **Success Auditor** checks every requirement and acceptance condition once more. Only its pass makes the project done.
+After the last milestone, the **Success Auditor** checks every requirement and acceptance condition once more. Only its pass makes the project done. Give each item one status directly after its ID (`R1: PASS` or `R1: FAIL`), followed by evidence. Put the final `VERDICT: PASS` or `VERDICT: FAIL` on its own line. Ambiguous statuses do not pass.
 
 A milestone gets three rounds, the Success Auditor's included. After the third failure the project fails.
 

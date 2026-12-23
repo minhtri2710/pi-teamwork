@@ -611,7 +611,7 @@ function gatesToRun(project: Readonly<Project>, milestone: Readonly<Milestone>, 
  * rule text. */
 export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milestone>, round: number, snapshot: { tree: string } | { error: string }, choice: Readonly<GateLevels> = {}) {
   const context = gateContext(project, milestone, round, snapshot), spec = PATHS[project.brief.path], run = gatesToRun(project, milestone, round, snapshot);
-  const audit = ` Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nEnd with \`VERDICT: PASS\` or \`VERDICT: FAIL\` and the reasons.`;
+  const audit = ` Check the work against the project's integrity mode ${project.mode}, whose rule is: ${MODE_RULES[project.mode]}\nGive your reasons before ending with \`VERDICT: PASS\` or \`VERDICT: FAIL\` on its own line.`;
   return run.map((gate) => { const level = gateLevel(choice, gate); return { role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}\n${SUMMARY_RULE}`, ...(level ? { level } : {}) }; });
 }
 /** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
@@ -626,7 +626,7 @@ ${auditItems(project.brief).map((item) => `- ${item.id}: ${item.text}`).join("\n
 Integrity mode ${project.mode}: ${MODE_RULES[project.mode]} An item that meets its check only by breaking this rule fails.
 
 For each item, run its check yourself and report one line \`<ID>: PASS\` or \`<ID>: FAIL\` with what you ran and\
- what it showed. Do not edit files. End with \`VERDICT: PASS\` only when every item passes, else \`VERDICT:\
+ what it showed. Use only one status per line. Do not edit files. End with \`VERDICT: PASS\` only when every item passes, else \`VERDICT:\
  FAIL\`. ${SUMMARY_RULE}`;
 }
 const kickoffText = (project: Readonly<Project>) => {

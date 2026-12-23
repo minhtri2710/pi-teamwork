@@ -92,6 +92,7 @@ test("parseVerdict: the last VERDICT line wins, and a fail, an unknown word or n
   assert.deepEqual(parseVerdict("VERDICT: PASS", critic), { verdict: "unknown PASS", pass: false });
   assert.deepEqual(parseVerdict("looks good, I approve", critic), { verdict: "missing", pass: false });
   assert.deepEqual(parseVerdict("the verdict: APPROVE", critic), { verdict: "missing", pass: false }, "only a line that starts with VERDICT counts");
+  assert.equal(parseVerdict("VERDICT: PASS? No, changes required.", ["PASS", "FAIL"]).pass, false);
   assert.deepEqual(parseVerdict(undefined, ["PASS", "FAIL"]), { verdict: "missing", pass: false });
 });
 
@@ -99,7 +100,7 @@ test("parseItems takes each item's last PASS or FAIL line and marks a skipped on
   const text = "R1: PASS, node --test passed\n| R2 | FAIL | exits 0 |\nR10: PASS\nA1: FAIL\n**A1**: PASS after a re-run";
   assert.deepEqual(parseItems(text, ["R1", "R2", "R3", "A1"]), [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }, { id: "R3", verdict: "missing" }, { id: "A1", verdict: "PASS" }]);
   assert.deepEqual(parseItems("R1: the tests pass", ["R1"]), [{ id: "R1", verdict: "missing" }], "only an upper-case PASS or FAIL counts");
-  assert.deepEqual(parseItems("R1: FAIL on the first run, PASS after the fix\nR2: PASS until the edge case, then FAIL", ["R1", "R2"]), [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }], "on a line the last verdict wins");
+  assert.deepEqual(parseItems("R1: FAIL (test expected literal PASS, got ERROR)\nR2: PASS until the edge case, then FAIL\n| **A1** | **PASS** | ok |\nA2: PASS?", ["R1", "R2", "A1", "A2"]).map(item => item.verdict), ["FAIL", "missing", "PASS", "missing"]);
   assert.deepEqual(parseItems("R.1: PASS\nRx1: FAIL\nR(2: FAIL", ["R.1", "R(2", "R+3"]), [{ id: "R.1", verdict: "PASS" }, { id: "R(2", verdict: "FAIL" }, { id: "R+3", verdict: "missing" }], "an id is matched as text, not as a pattern");
 });
 
