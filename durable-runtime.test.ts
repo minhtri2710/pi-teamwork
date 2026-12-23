@@ -3,6 +3,7 @@ import { NO_WEAKENING } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { onModelFallback, registerLevelsProvider, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
@@ -25,7 +26,7 @@ const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", 
 function context(sessionId: string) {
   return {
     cwd: WORK_DIR,
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getEntries: () => [] },
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" },
   } as any;
 }
@@ -662,14 +663,18 @@ test("the guards are told that gate feedback and peer posts are not the user's i
   }
 });
 
-async function fauxSession(settings: object = {}) {
+async function fauxSession(settings: object = {}, recordMessages = true) {
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
-  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => sent.push({ message, options }) } as any);
+  const manager = SessionManager.inMemory(WORK_DIR);
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => {
+    sent.push({ message, options });
+    if (recordMessages) manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+  } } as any);
   const faux = fauxProvider(), model = faux.getModel();
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), sessionManager: manager, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
   return { tools, on, sent, faux, ctx, Workflows, fauxAssistantMessage, workflows: async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))! };
 }
 
@@ -780,6 +785,24 @@ test("an async workflow returns at once and its result is sent once, when Pi is 
   assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: true });
   assert.equal((await workflows()).workflows.find((item) => item.id === id)!.notified, true);
   await closeDurableRuntime(ctx, "pi-teamwork");
+});
+
+test("an async result stays pending until Pi records its custom message", async () => {
+  const { on, sent, ctx, workflows, Workflows } = await fauxSession({}, false);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  try {
+    await runtime.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).workflows.push({ id: "finished", mode: "single", cwd: ctx.cwd, async: true, status: "done", tasks: [] });
+    }, BACKGROUND_CONTEXT);
+    await on.agent_settled({}, ctx);
+    assert.equal(sent.length, 1);
+    assert.notEqual((await workflows()).workflows[0]!.notified, true);
+    const { customType, content, display, details } = sent[0].message;
+    ctx.sessionManager.appendCustomMessageEntry(customType, content, display, details);
+    await on.agent_settled({}, ctx);
+    assert.equal(sent.length, 1);
+    assert.equal((await workflows()).workflows[0]!.notified, true);
+  } finally { await on.session_shutdown({ reason: "quit" }, ctx); }
 });
 
 test("a workflow records when it started, and a settled job when it ended", async () => {

@@ -141,7 +141,7 @@ Ask Pi in plain words to use teamwork. It starts a workflow in one of three ways
 
 Four workers run at once and the rest wait. Up to eight tasks can be running or waiting; a chain counts as one.
 
-A workflow can run in the background, and its result then arrives as a message. You can ask Pi to send a follow-up to a worker that has finished; it still knows its earlier conversation. You can also ask to read a worker's conversation.
+A workflow can run in the background, and its result then arrives as a message. If Pi closes before adding the result to the session, teamwork tries again when you reopen it. You can ask Pi to send a follow-up to a worker that has finished; it still knows its earlier conversation. You can also ask to read a worker's conversation.
 
 In a parallel workflow the workers can write to each other while they run. Gates cannot.
 

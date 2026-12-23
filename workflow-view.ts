@@ -18,6 +18,8 @@ import { cancelWorkflows } from "./workflow-drive.ts";
 /** What the user sees of workflows: per-session status and checklist widget, status text, and the /teamwork pane. */
 type SessionUiState = StatusHolder & {
   runtime?: DrivableRuntime;
+  sessionManager?: ExtensionContext["sessionManager"];
+  sendingResults?: Set<string>;
   /** Why the session start failed, until a later open succeeds. */
   startError?: string;
   /** The workflows document as last rendered, and the checklist widget that shows it. */
