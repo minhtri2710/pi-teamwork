@@ -6,7 +6,7 @@ import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -537,7 +537,7 @@ Its artifacts are your only memory; an earlier orchestrator may have worked on i
 }
 const execFileAsync = promisify(execFile);
 const SNAPSHOT_TIMEOUT_MS = 60_000;
-const git = (args: readonly string[], options?: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) =>
+const git = (args: readonly string[], options?: { maxBuffer?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) =>
   execFileAsync("git", args, { encoding: "utf8", timeout: SNAPSHOT_TIMEOUT_MS, ...options });
 /** The ref that keeps a submission's snapshot reachable, so gc keeps it while later rounds diff against it. */
 export const snapshotRef = (project: string, milestone: string, round: number) => `refs/teamwork/${project}/${milestone}-r${round}`;
@@ -553,7 +553,18 @@ export async function snapshotTree(cwd: string, ref?: string, signal?: AbortSign
     const real = (await git(["-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", "index"], { signal })).stdout.trim();
     // The copy keeps the index's file stats, so only changed files are hashed again; a repository that never staged anything has none.
     await copyFile(real, index).catch((error) => { if (error?.code !== "ENOENT") throw error; });
-    await git(["-C", cwd, "add", "-A"], { env, signal });
+    const root = (await git(["-C", cwd, "rev-parse", "--show-toplevel"], { signal })).stdout.trimEnd();
+    const entries = (await git(["-C", root, "ls-files", "-vz"], { env, signal, maxBuffer: 64 * 1024 * 1024 })).stdout.split("\0");
+    const assumed: string[] = [], skipped: string[] = [];
+    for (const entry of entries) {
+      if (/^[a-z]/.test(entry)) assumed.push(entry.slice(2));
+      // Absent sparse paths still belong in the tree, but materialized ones can have edits.
+      if (/^[Ss]/.test(entry) && lstatSync(join(root, entry.slice(2)), { throwIfNoEntry: false })) skipped.push(entry.slice(2));
+    }
+    for (const [flag, paths] of [["--no-assume-unchanged", assumed], ["--no-skip-worktree", skipped]] as const) {
+      for (let i = 0; i < paths.length; i += 128) await git(["-C", root, "update-index", flag, "--", ...paths.slice(i, i + 128)], { env, signal });
+    }
+    await git(["-C", cwd, "add", "--sparse", "-A"], { env, signal });
     const tree = (await git(["-C", cwd, "write-tree"], { env, signal })).stdout.trim();
     if (ref) await git(["-C", cwd, "update-ref", ref, tree], { signal });
     return { tree };

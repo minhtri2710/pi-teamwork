@@ -350,3 +350,29 @@ for (const gate of [false, true]) test(`model fallback during delivery routes th
     assert.deepEqual(delivered, [2]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const flag of ["--assume-unchanged", "--skip-worktree"]) test("snapshot detects edits under " + flag + " without changing the index", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, rm, writeFile, readFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const repo = await mkdtemp(join(tmpdir(), "teamwork-flags-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  try {
+    git("init", "-q");
+    for (const file of ["visible", "absent"]) await writeFile(join(repo, file), "original");
+    git("add", ".");
+    git("update-index", flag, "visible");
+    git("update-index", "--skip-worktree", "absent");
+    await rm(join(repo, "absent"));
+    const index = () => readFile(join(repo, ".git/index")), before = await index();
+    const first = await snapshotTree(repo);
+    await writeFile(join(repo, "visible"), "edited");
+    const second = await snapshotTree(repo);
+    assert.ok("tree" in first && "tree" in second);
+    assert.notEqual(first.tree, second.tree);
+    assert.equal(git("show", second.tree + ":visible"), "edited");
+    assert.equal(git("show", second.tree + ":absent"), "original");
+    assert.deepEqual(await index(), before);
+  } finally { await rm(repo, { recursive: true, force: true }); }
+});
