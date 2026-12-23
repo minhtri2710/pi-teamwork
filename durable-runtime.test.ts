@@ -132,6 +132,30 @@ test("uncommitted work excludes committed changes while reporting staged and uns
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("a user's uncommitted edits that a worker reverted are named, with and without a first commit", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { launchBaseline, uncommittedWork } = await import("./workflow-launch.ts");
+  const cwd = await ownedRepo(), unborn = await mkdtemp(agentJoin(agentTmp(), "teamwork-unborn-"));
+  const gone = (dir: string, count: string, names: string) => [dir + ": " + count + " uncommitted before the workflow started, changed since and no longer uncommitted (committed, reverted or stashed): " + names];
+  try {
+    await writeFile(agentJoin(cwd, "a.txt"), "the user's edit");
+    await writeFile(agentJoin(cwd, "new.txt"), "the user's file");
+    const workflow = { cwd, ...await launchBaseline(cwd), tasks: [] };
+    // The worker's own change, reverted by it as well, is nobody's loss.
+    await writeFile(agentJoin(cwd, "b.txt"), "the worker's edit");
+    execFileSync("git", ["-C", cwd, "checkout", "-q", "."]);
+    execFileSync("git", ["-C", cwd, "clean", "-qfd"]);
+    assert.deepEqual(await uncommittedWork(workflow), gone(cwd, "2 files", "a.txt, new.txt"));
+    assert.deepEqual(await uncommittedWork({ ...workflow, head: undefined }), [], "an unknown launch commit claims nothing");
+    execFileSync("git", ["init", "-q", unborn]);
+    await writeFile(agentJoin(unborn, "new.txt"), "the user's file");
+    const first = { cwd: unborn, ...await launchBaseline(unborn), tasks: [] };
+    execFileSync("git", ["-C", unborn, "clean", "-qfd"]);
+    assert.deepEqual(await uncommittedWork(first), gone(unborn, "1 file", "new.txt"));
+  } finally { for (const dir of [cwd, unborn]) await rm(dir, { recursive: true, force: true }); }
+});
+
 test("status names a parked approval and the files a stopped worker changed, not those dirty before it started", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");

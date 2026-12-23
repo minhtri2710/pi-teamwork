@@ -42,14 +42,22 @@ export const queueLine = (state: Readonly<WorkflowsState>) => {
 };
 const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
 const named = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? `, … ${paths.length - 5} more` : ""}`;
-/** A snapshot tree of `cwd` to compare a workflow's end with, or none outside a git repository or when git fails. */
-export const launchBaseline = async (cwd: string, signal?: AbortSignal) => { const taken = await snapshotTree(cwd, undefined, signal); return "tree" in taken ? { baseline: taken.tree } : {}; };
+/** A snapshot tree of `cwd` and its commit to compare a workflow's end with, or none outside a git repository or when git fails. */
+export async function launchBaseline(cwd: string, signal?: AbortSignal): Promise<Pick<Workflow, "baseline" | "head">> {
+  const taken = await snapshotTree(cwd, undefined, signal);
+  if ("error" in taken) return {};
+  const git = async (...args: string[]) => (await run("git", ["-C", cwd, ...args], { signal })).stdout.trim();
+  // Exit 1 says there is no commit yet: the empty tree stands for it. Any other failure leaves head unknown.
+  const head = await git("rev-parse", "--verify", "--quiet", "HEAD").catch((error) => error?.code === 1 ? git("hash-object", "-t", "tree", "/dev/null") : undefined).catch(() => undefined);
+  return { baseline: taken.tree, ...(head ? { head } : {}) };
+}
 /**
  * What a workflow that did not finish left uncommitted, so a stopped worker's partial work is not lost: in its directory,
- * each still-dirty file that changed since its launch snapshot (pre-existing dirt counts only if it changed again); in
- * each of its tasks' own worktrees, made clean at launch, every uncommitted file.
+ * each still-dirty file that changed since its launch snapshot (pre-existing dirt counts only if it changed again), and
+ * each file uncommitted at launch that changed and is clean now, since the user's own edits may be lost; in each of its
+ * tasks' own worktrees, made clean at launch, every uncommitted file.
  */
-export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline">> & { tasks: readonly { cwd?: string; branch?: string }[] }, signal?: AbortSignal): Promise<string[]> {
+export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | "baseline" | "head">> & { tasks: readonly { cwd?: string; branch?: string }[] }, signal?: AbortSignal): Promise<string[]> {
   const git = async (path: string, args: string[]) => (await run("git", ["--no-optional-locks", "-C", path, ...args], { signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
   const dirtyPaths = async (path: string) => porcelainPaths(await git(path, ["status", "--porcelain", "--no-renames", "-uall", "-z"]));
   const main = async () => {
@@ -60,12 +68,19 @@ export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | 
     const now = await snapshotTree(workflow.cwd, undefined, signal);
     if ("error" in now) return `${workflow.cwd}: uncommitted changes not checked: ${now.error}`;
     try {
-      const [difference, dirty] = await Promise.all([
-        git(workflow.cwd, ["diff", "--name-only", "--no-renames", "--no-relative", "-z", workflow.baseline, now.tree]),
+      const base = workflow.baseline, differing = ["diff", "--name-only", "--no-renames", "--no-relative", "-z"];
+      const [difference, dirty, before] = await Promise.all([
+        git(workflow.cwd, [...differing, base, now.tree]),
         dirtyPaths(workflow.cwd),
+        // Without a known launch commit, no file is claimed to have been uncommitted.
+        workflow.head ? git(workflow.cwd, [...differing, workflow.head, base]) : "",
       ]);
-      const pending = new Set(dirty), changed = difference.split("\0").filter((path) => pending.has(path));
-      return changed.length ? `${workflow.cwd}: ${files(changed.length)} changed since the workflow started, uncommitted: ${named(changed)}` : undefined;
+      const changed = difference.split("\0").filter(Boolean), pending = new Set(dirty), own = new Set(before.split("\0"));
+      const left = changed.filter((path) => pending.has(path)), gone = changed.filter((path) => !pending.has(path) && own.has(path));
+      return [
+        ...(left.length ? [`${workflow.cwd}: ${files(left.length)} changed since the workflow started, uncommitted: ${named(left)}`] : []),
+        ...(gone.length ? [`${workflow.cwd}: ${files(gone.length)} uncommitted before the workflow started, changed since and no longer uncommitted (committed, reverted or stashed): ${named(gone)}`] : []),
+      ];
     } catch {
       return `${workflow.cwd}: uncommitted changes not checked: Git could not compare the launch snapshot and current status`;
     }
@@ -75,7 +90,7 @@ export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | 
     const dirty = (await dirtyPaths(path).catch(() => [])).length;
     return dirty ? `${path}: ${files(dirty)} uncommitted in the task's worktree` : undefined;
   })]);
-  return lines.filter((line) => line !== undefined);
+  return lines.flat().filter((line) => line !== undefined);
 }
 export async function waitForWorkflow(runtime: DurableRuntime, id: string, signal: AbortSignal | undefined, onUpdate?: AgentToolUpdateCallback<Workflow>) {
   const stopped = `Stopped waiting; durable workflow ${id} continues in the background. Check it with teamwork_status, or cancel it with /teamwork cancel.`;

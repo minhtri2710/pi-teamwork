@@ -127,7 +127,7 @@ git for-each-ref --format='%(refname)' refs/teamwork | xargs -n1 git update-ref 
 
 A resumed project keeps its finished milestones, uses the model you have selected now, and gets three more rounds for the current milestone. Select another model first if the old one ran into a limit.
 
-If a workflow fails or is cancelled, its report lists files that changed since launch and are still uncommitted. Without a launch snapshot, it cannot exclude pre-existing changes.
+If a workflow fails or is cancelled, its report lists files that changed since launch and are still uncommitted. It also names files you had not committed before the launch that changed since and are now clean: a worker may have committed, reverted or stashed your edits. Without a launch snapshot, it cannot exclude pre-existing changes.
 
 ## Small jobs without a project
 
