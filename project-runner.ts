@@ -839,7 +839,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     /** In the acting commit: refuses a verdict already acted on or no longer current, else marks it delivered and records its round. */
     const record = (state: WorkflowsState) => {
       const current = state.workflows.find((item) => item.id === workflow.id), project = matches(state);
-      if (!current || current.notified || !project || !round) throw new Error(`Gate workflow ${workflow.id} is already settled or no longer current`);
+      if (!current || current.notified || current.orchestratorConversation !== owner || !project || !round) throw new Error(`Gate workflow ${workflow.id} is already settled or no longer current`);
       current.notified = true;
       const milestone = currentMilestone(project, "a gate");
       milestone.gates = [...(milestone.gates ?? []), round];
@@ -905,14 +905,20 @@ export function createProjectRunner(deps: RunnerDeps) {
       const stale = await runtime.harness.commit(async (tx) => {
         const state = await tx.doc(Workflows), current = state.workflows.find((item) => item.id === workflow.id);
         if (!current || current.notified) return true;
+        if (current.orchestratorConversation !== owner) return "retry";
         current.notified = true;
         return !matches(state);
       }, BACKGROUND_CONTEXT);
+      if (stale === "retry") return "retry";
       if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${reason}`, owner);
     }
   }
   /** Admits each finished project workflow's report into its orchestrator, once; a report for an orchestrator that is no longer current, or a project that no longer runs, is marked delivered unread. */
   async function deliverReports(runtime: DurableRuntime) {
+    // Fallback can move unfinished deliveries while this pass holds an old snapshot.
+    while (await deliverPass(runtime)) { /* read the replacement owner */ }
+  }
+  async function deliverPass(runtime: DurableRuntime) {
     const state = await snapshot(runtime);
     for (const workflow of state?.workflows.filter((item) => item.project && !item.notified && !isActive(item)) ?? []) {
       if (isStopping(runtime, workflow.project!)) continue;
@@ -920,7 +926,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const key = `gate:${workflow.id}`;
         if (runtime.settling.has(key)) continue;
         runtime.settling.add(key);
-        try { await settleGate(runtime, workflow); } finally { runtime.settling.delete(key); }
+        try { if (await settleGate(runtime, workflow) === "retry") return true; } finally { runtime.settling.delete(key); }
         continue;
       }
       const conversation = workflow.orchestratorConversation === undefined ? undefined : await runtime.harness.conversation(workflow.orchestratorConversation as ConversationId, BACKGROUND_CONTEXT);
@@ -928,6 +934,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       const admitted = await (conversation ?? runtime.harness).commit(async (tx) => {
         const state = await tx.doc(Workflows), current = state.workflows.find((item) => item.id === workflow.id);
         if (!current || current.notified) return undefined;
+        if (current.orchestratorConversation !== workflow.orchestratorConversation) return "retry";
         const project = state.projects?.find((item) => item.name === workflow.project);
         // A judging round settles in the commit that delivers its report, so a restart in between settles it once.
         const round = project?.milestones?.flatMap((milestone) => milestone.tournaments ?? []).flatMap((item) => item.rounds).find((item) => item.workflow === workflow.id && item.status === "judging");
@@ -941,6 +948,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         current.notified = true;
         return id === undefined ? undefined : { id, conversationId: workflow.orchestratorConversation!, round: Boolean(round) };
       }, BACKGROUND_CONTEXT);
+      if (admitted === "retry") return true;
       if (admitted) void watch(runtime, workflow.project!, admitted.conversationId, admitted.id);
       if (admitted?.round) deps.notify(runtime);
     }

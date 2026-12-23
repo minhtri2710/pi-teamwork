@@ -319,3 +319,34 @@ test("a reader of plan.md and progress.md while they are rewritten sees one whol
     assert.deepEqual((await import("node:fs")).readdirSync(dir).sort(), ["plan.md", "progress.md"], "no temporary file is left");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const gate of [false, true]) test(`model fallback during delivery routes the ${gate ? "gate verdict" : "report"} once to the replacement`, async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createProjectRunner } = await import("./project-runner.ts");
+  const { Workflows } = await import("./workflow-doc.ts");
+  const dir = await mkdtemp(join(tmpdir(), "teamwork-owner-"));
+  try {
+    const project = { name: "sum-cli", brief: brief(), cwd: dir, mode: "demo", status: "running", current: "M1", createdAt: 0,
+      requestPath: join(dir, "request.md"), orchestrator: { conversationId: 1 },
+      milestones: [{ id: "M1", title: "one", goal: "sum", requirements: ["R1"], status: "running" }] };
+    const workflow = { id: "w", project: project.name, orchestratorConversation: 1, status: "done", mode: "single",
+      gate: gate ? { milestone: "M1", round: 1 } : undefined, tasks: [{ role: "critic", status: "done", output: "VERDICT: REVISE" }] };
+    const state = { projects: [project], workflows: [workflow] }, delivered: number[] = [];
+    const commit = async (fn: Function) => fn({ doc: async () => state });
+    const runtime = { settling: new Set(), harness: {
+      snapshot: async () => {
+        const copy = structuredClone(state);
+        project.orchestrator.conversationId = workflow.orchestratorConversation = 2;
+        return copy;
+      }, commit, submission: async () => undefined,
+      conversation: async (id: number) => ({ commit, admit: async () => delivered.push(id) }),
+    } } as any;
+    const runner = createProjectRunner({ Workflows, delegate: async () => "", cancel: async () => {}, notify: () => {}, report: async () => "report" });
+    await runner.deliverReports(runtime);
+    assert.deepEqual(delivered, [2]);
+    await runner.deliverReports(runtime);
+    assert.deepEqual(delivered, [2]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
