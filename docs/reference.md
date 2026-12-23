@@ -61,7 +61,7 @@ After `/teamwork <goal>`, Pi asks about:
 
 If the work needs building, testing or outside tools, Pi first looks at what your computer has. It then asks for missing permissions together with the other questions.
 
-The answers become `.teamwork/<session>/<name>/request.md` in your folder. Each Pi session has its own directory so projects with the same name do not share files. **Approve** starts the project on the model you have selected. **Revise** opens an editor for your changes, and Pi proposes the request again. If you close the dialog, or Pi has no screen, the project stays a draft until you run `/teamwork approve <name>`. An approval dialog for a draft that has since changed is refused; review the latest request before approving it.
+The answers become `.teamwork/<session>/<name>/request.md` in your folder. Each Pi session has its own directory so projects with the same name do not share files. **Approve** starts the project on the model you have selected. **Revise** opens an editor for your changes, and Pi proposes the request again. If you close the dialog, or Pi has no screen, the project stays a draft until you run `/teamwork approve <name>`. If the draft changes while its approval dialog is open, review the latest request before approving it. ([Proposal and approval](../index.ts#L330-L351), [draft check](../index.ts#L151-L161).)
 
 ### Shortcuts you can rule out
 
@@ -107,7 +107,7 @@ The gates run at the same time and do not see each other's answers.
 | `review` | `critic`, `auditor` |
 | `math`, `math-large` | `verifier`, `critic`, `auditor` |
 
-A gate that fails to run, or gives no clear verdict, counts as a fail. A failed round goes back to the orchestrator, which has the findings fixed and submits again. In a git repository, all gates run again if the files changed since the last round; if not, only those that failed do. Without a Git snapshot, or when the deliverable is an ignored review or proof file, all gates run again because the snapshot cannot establish that the work stayed the same. ([Gate selection](../project-runner.ts#L366-L374).)
+A gate that fails to run, or gives no clear verdict, counts as a fail. A failed round goes back to the orchestrator, which has the findings fixed and submits again. In a git repository, all gates run again if the files changed since the last round; if not, only those that failed do. Without a Git snapshot, or when the deliverable is an ignored review or proof file, all gates run again because the snapshot cannot establish that the work stayed the same. ([Gate selection](../project-runner.ts#L365-L373).)
 
 After the last milestone, the **Success Auditor** checks every requirement and acceptance condition once more. Only its pass makes the project done.
 
@@ -127,7 +127,7 @@ git for-each-ref --format='%(refname)' refs/teamwork | xargs -n1 git update-ref 
 
 A resumed project keeps its finished milestones, uses the model you have selected now, and gets three more rounds for the current milestone. Select another model first if the old one ran into a limit.
 
-If a workflow fails or is cancelled, its report names the files left changed but not committed.
+If a workflow fails or is cancelled, its report lists files that changed since launch and are still uncommitted. Without a launch snapshot, it cannot exclude pre-existing changes. ([Report paths](../workflow-launch.ts#L52-L77).)
 
 ## Small jobs without a project
 
@@ -177,7 +177,7 @@ A task can list the files and folders it owns (`owns`), up to 100. A folder ends
 
 - **Editing tools** are blocked outside the owned paths. Links are followed, so the file that would really change is what counts.
 - **Shell commands and scripts** cannot be blocked this way. They are checked afterwards: a changed file that nobody in the workflow owns is named in the report. The change is not undone. Files git ignores, and folders outside git, are not checked.
-- **Parallel tasks** may not own the same path. Such a workflow is refused before it starts.
+- **Parallel tasks** may not own overlapping paths, even through symlinks. Such a workflow is refused before it starts. ([Ownership check](../ownership.ts#L34-L42).)
 
 Without `owns`, a task may edit anything, except `challenger` and `verifier`, which may edit only in their scratch folder.
 
@@ -271,7 +271,7 @@ You ask in plain words; these are the tools Pi uses for you.
 - The latest 50 workflows are kept; older finished ones are dropped.
 - A report is cut at 2,000 lines or 50 KB.
 
-Projects belong to the Pi session they were started in. They are stored in a database next to the session file, readable only by your user. One Pi process at a time can use it. With `pi --no-session` nothing survives closing Pi, except the files in your folder.
+Projects belong to the Pi session they were started in. They are stored in a database next to the session file, readable only by your user. One Pi process at a time can use it. When you reopen a session, teamwork rebuilds plan.md and progress.md for approved and started projects before sending pending notices. ([Startup repair](../project-runner.ts#L777-L786), [notice ordering](../index.ts#L196-L201).) With `pi --no-session` nothing survives closing Pi, except the files in your folder.
 
 ## Working on pi-teamwork
 

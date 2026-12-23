@@ -116,7 +116,7 @@ test("requestMarkdown lists every requirement with its check, the acceptance che
 test("projectLines shows a running project by milestone: its latest gate round, the running gates and the current workflow", () => {
   const now = 1_000_000, done = { status: "done", tasks: [] }, gates = (round: number, pass: boolean, verdicts: string[]) => ({ round, workflow: `g${round}`, pass, at: 0, verdicts: verdicts.map((item) => ({ role: item.split(" ")[0], verdict: item.split(" ")[1] })) });
   const project: Project = {
-    name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: now - 252_000, current: "M2",
+    name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, startedAt: now - 252_000, current: "M2",
     milestones: [
       { id: "M1", title: "Sum", goal: "g", requirements: ["R1"], status: "done", gates: [gates(1, true, ["critic APPROVE", "challenger PASS", "auditor PASS"])] },
       { id: "M2", title: "Errors", goal: "g", requirements: ["R2"], status: "running", gates: [gates(1, false, ["critic REVISE", "challenger PASS", "auditor FAIL"])] },
@@ -131,10 +131,10 @@ test("projectLines shows a running project by milestone: its latest gate round, 
     ["running", "  ● M2 Errors · round 2/3 · gates running"],
     ["running", "    ● workflow g2 · gates M2 r2"],
     ["pending", "  ○ M3 Docs"],
-    ["detail", ""], ["section", "Files"], ["detail", "  .teamwork/sum-cli/{request,plan,progress}.md"],
+    ["detail", ""], ["section", "Files"], ["detail", "  .teamwork/session/sum-cli/{request,plan,progress}.md"],
   ]);
   // Given the pane's own section for the running workflow, it comes after the milestones, which no longer name it, and before the files.
-  assert.deepEqual(projectLines(project, workflows, now, [{ kind: "section", text: "Current workflow" }]).slice(5, 11).map((line) => line.text), ["  ○ M3 Docs", "", "Current workflow", "", "Files", "  .teamwork/sum-cli/{request,plan,progress}.md"]);
+  assert.deepEqual(projectLines(project, workflows, now, [{ kind: "section", text: "Current workflow" }]).slice(5, 11).map((line) => line.text), ["  ○ M3 Docs", "", "Current workflow", "", "Files", "  .teamwork/session/sum-cli/{request,plan,progress}.md"]);
   assert.equal(projectHead(project, workflows), "◆ sum-cli M2/3 · Errors · gates round 2");
   // The orchestrator's model, once approval stored one, follows the header.
   assert.deepEqual(projectLines({ ...project, model: { provider: "p", modelId: "m" }, thinking: "high" }, workflows, now).slice(0, 3).map((line) => [line.kind, line.text]), [
@@ -147,7 +147,7 @@ test("projectLines shows a running project by milestone: its latest gate round, 
 });
 
 test("projectLines shows a failed project's error and its open milestone failed, and a project without a plan says so", () => {
-  const base: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "failed", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, error: "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL", current: "M1",
+  const base: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "failed", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, error: "M1 failed the Success Auditor in round 3, the last of 3: auditor FAIL; items R2 FAIL", current: "M1",
     milestones: [{ id: "M1", title: "All\u001b[31m", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 3, workflow: "s3", success: true, pass: false, at: 0, verdicts: [{ role: "auditor", verdict: "FAIL" }], items: [{ id: "R1", verdict: "PASS" }, { id: "R2", verdict: "FAIL" }] }] }] };
   assert.deepEqual(projectLines(base, [], 999_999).slice(0, 5).map((line) => [line.kind, line.text]), [
     ["header", "◆ sum-cli · M1/1 · failed · demo · 1m05s"],
@@ -161,7 +161,7 @@ test("projectLines shows a failed project's error and its open milestone failed,
 });
 
 test("a blocked project shows what stops it, what it needs and how to resume, and its open milestone waits instead of running", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "blocked", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, current: "M2",
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "blocked", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, startedAt: 0, endedAt: 65_000, current: "M2",
     blocker: { reason: "cargo fetch fails: the sandbox denies network", needs: "approve fetching the crates Cargo.lock pins" },
     milestones: [
       { id: "M1", title: "Sum", goal: "g", requirements: ["R1"], status: "done", endedAt: 1_000, summary: "sums", evidence: "node --test" },
@@ -220,13 +220,13 @@ test("parseSummary: the last SUMMARY line wins, cleaned of markup and control ch
 });
 
 test("progressMarkdown names each failing gate's reason in its gate round, table-safe", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1",
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, current: "M1",
     milestones: [{ id: "M1", title: "All", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 1, workflow: "g1", pass: false, at: 0, verdicts: [{ role: "critic", verdict: "APPROVE" }, { role: "challenger", verdict: "FAIL", reason: "sum.js 1 -1 prints 2" }, { role: "auditor", verdict: "missing", reason: "no SUMMARY line; read workflow g1" }] }] }] };
   assert.match(progressMarkdown(project), /^- Round 1\/3 gates \(workflow g1, \S+Z\): FAIL: critic APPROVE, challenger FAIL \(sum\.js 1 -1 prints 2\), auditor missing \(no SUMMARY line; read workflow g1\)$/m);
 });
 
 test("gateTasks runs each gate at the level chosen for it, over the one for all, and leaves an unchosen gate unset", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, current: "M1" };
   const milestone = { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running" as const }, levels = (choice = {}) => gateTasks(project, milestone, 1, { tree: "t" }, choice).map((task) => [task.role, task.level]);
   assert.deepEqual(levels(), [["critic", undefined], ["challenger", undefined], ["auditor", undefined]]);
   assert.deepEqual(levels({ gateLevel: "medium", gateLevels: { challenger: "hard" } }), [["critic", "medium"], ["challenger", "hard"], ["auditor", "medium"]]);
@@ -234,7 +234,7 @@ test("gateTasks runs each gate at the level chosen for it, over the one for all,
 });
 
 test("orchestratorInstructions lists the configured levels and how to choose them, and says nothing of levels when none is set", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0 };
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0 };
   const text = orchestratorInstructions(project, { easy: [{ model: "p/small" }], hard: [{ model: "p/big", thinking: "high" }] });
   assert.match(text, /- easy: p\/small\n- hard: p\/big \(high\)/);
   assert.match(text, /level on a project_delegate task[\s\S]*gateLevel[\s\S]*gateLevels per gate \(critic, challenger, auditor, and success for the Success Auditor\)/);
@@ -242,7 +242,7 @@ test("orchestratorInstructions lists the configured levels and how to choose the
 });
 
 test("gateTasks runs every gate in round 1, then only the gates that failed the round before, and every gate after a Success Auditor or a round without verdicts", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, current: "M1" };
   const round = (n: number, verdicts: [string, string][], extra = {}) => ({ round: n, workflow: `g${n}`, pass: false, at: 0, tree: "t", verdicts: verdicts.map(([role, verdict]) => ({ role, verdict })), ...extra });
   const roles = (gates: ReturnType<typeof round>[], next: number) => gateTasks(project, { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running", gates }, next, { tree: "t" }).map((task) => task.role);
   const r1 = round(1, [["critic", "APPROVE"], ["challenger", "FAIL"], ["auditor", "FAIL"]]), r2 = round(2, [["challenger", "FAIL"]]);
@@ -262,7 +262,7 @@ test("orchestratorInstructions puts projectRulesBlock and static rules before dy
   const dir = await mkdtemp(join(tmpdir(), "teamwork-rules-"));
   try {
     await writeFile(join(dir, "AGENTS.md"), "Always run checks.\n");
-    const project: Project = { name: "sum-cli", cwd: dir, brief: brief(), mode: "demo", status: "running", requestPath: join(dir, ".teamwork/sum-cli/request.md"), createdAt: 0 };
+    const project: Project = { name: "sum-cli", cwd: dir, brief: brief(), mode: "demo", status: "running", requestPath: join(dir, ".teamwork/session/sum-cli/request.md"), createdAt: 0 };
     const text = orchestratorInstructions(project, { easy: [{ model: "p/small" }] });
     const rulesAt = text.indexOf("Always run checks.");
     const weakeningAt = text.indexOf(NO_WEAKENING);
@@ -273,7 +273,7 @@ test("orchestratorInstructions puts projectRulesBlock and static rules before dy
 });
 
 test("gateTasks invalidates prior passing gates on round 2+ when the tree changed or snapshot failed, and preserves them when unchanged", () => {
-  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/sum-cli/request.md", createdAt: 0, current: "M1" };
+  const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, current: "M1" };
   const r1 = { round: 1, workflow: "g1", pass: false, at: 0, tree: "aaa", verdicts: [{ role: "critic", verdict: "APPROVE" }, { role: "challenger", verdict: "FAIL" }, { role: "auditor", verdict: "PASS" }] };
   const milestone = { id: "M1", title: "All", goal: "g", requirements: ["R1"], status: "running" as const, gates: [r1] };
   assert.deepEqual(gateTasks(project, milestone, 2, { tree: "aaa" }).map((task) => task.role), ["challenger"]);

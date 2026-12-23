@@ -1518,7 +1518,7 @@ test("a milestone cannot complete while a workflow of the project runs, and /tea
     const shown = await inPane(session, async (pane) => { const screen = pane.render(120).join("\n"); pane.handleInput("x"); const asked = pane.render(120).join("\n"); pane.handleInput("n"); return [screen, asked]; });
     assert.match(shown[0], /Teamwork · 1 running ─/, "the project's running workflow is not counted again");
     assert.match(shown[0], /● sum-cli  M1\/2 · running *│\n│ +↳ ● \w+  delegate · \d+s/, "the project row first, its workflow indented under it as a row of its own");
-    assert.match(shown[0], /● M1 Sum[\s\S]*Current workflow *│\n│ Workflow \w+ · single · running · sum-cli delegate[\s\S]*Files *│\n│ +\.teamwork\/sum-cli\/\{request,plan,progress\}\.md/);
+    assert.match(shown[0], /● M1 Sum[\s\S]*Current workflow *│\n│ Workflow \w+ · single · running · sum-cli delegate[\s\S]*Files *│\n│ +\.teamwork\/[a-f0-9]+\/sum-cli\/\{request,plan,progress\}\.md/);
     assert.match(shown[1], /Stop project sum-cli and its workers\? y\/n/);
     assert.equal((await session.project()).status, "running");
     await session.commands.teamwork.handler("stop sum-cli", session.ctx);
