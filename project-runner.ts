@@ -6,6 +6,7 @@ import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent
 import { defineExtension, defineTool, type CompactionSettings, type ConversationId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -778,7 +779,8 @@ export function createProjectRunner(deps: RunnerDeps) {
     async repairArtifacts(runtime: DurableRuntime) {
       const failures: string[] = [];
       for (const project of (await snapshot(runtime))?.projects ?? []) {
-        if (project.status === "draft") continue;
+        // Nobody reads an archived project's files, and an ended one's folder that is gone was deleted by the user: it stays gone.
+        if (project.status === "draft" || project.archived || (ARCHIVABLE.includes(project.status) && !existsSync(dirname(project.requestPath)))) continue;
         await writeArtifacts(runtime, project.name).catch((error) => { failures.push(`Teamwork project ${project.name}: plan.md and progress.md could not be updated: ${error instanceof Error ? error.message : String(error)}`); });
       }
       return failures;

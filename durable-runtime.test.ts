@@ -2285,6 +2285,28 @@ test("a project whose files cannot be written is named at session start, and hol
   } finally { await session.close(); }
 });
 
+test("a session start leaves an archived project's files alone and does not bring back an ended project's deleted folder", async () => {
+  const { mkdir } = await import("node:fs/promises");
+  const { Workflows } = await import("./workflow-doc.ts");
+  const session = await runnerSession(() => { throw new Error("no model request expected"); });
+  try {
+    const draft = await session.project(), at = (name: string) => agentJoin(session.repo, ".teamwork", "fixture", name, "request.md");
+    await mkdir(dirname(at("archived")), { recursive: true });
+    await session.runtime.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).projects = [
+        { ...draft, name: "deleted", requestPath: at("deleted"), status: "done", endedAt: 1, notified: true },
+        { ...draft, name: "archived", requestPath: at("archived"), status: "done", endedAt: 1, notified: true, archived: true },
+        { ...draft, name: "blocked", requestPath: at("blocked"), status: "blocked", endedAt: 1, notified: true },
+      ] as any;
+    }, BACKGROUND_CONTEXT);
+    session.on.session_start({ reason: "startup" }, session.ctx);
+    // Projects are repaired in order, so the last one's file says the others were passed.
+    await session.until("the blocked project's files", async () => existsSync(artifactPath({ requestPath: at("blocked") }, "progress.md")), 3000);
+    assert.equal(existsSync(dirname(at("deleted"))), false);
+    assert.equal(existsSync(artifactPath({ requestPath: at("archived") }, "progress.md")), false);
+  } finally { await session.close(); }
+});
+
 test("/teamwork status ends with the session's recent durable traces, and a telemetry file that cannot be read is reported in place", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { databasePath } = await import("@minhtri2710/pi-durable-shared/session-store");
