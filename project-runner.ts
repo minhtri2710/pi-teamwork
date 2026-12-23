@@ -7,7 +7,7 @@ import { defineExtension, defineTool, type CompactionSettings, type Conversation
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -18,7 +18,7 @@ import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import type { WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { fallbackModel, formatLevelsPrompt, isTransientModelError, MODEL_THINKING_LEVELS, readLevels, reportModelFallback, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
-import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
+import { cell, MODE_RULES, parseItems, parseRanking, parseSummary, parseVerdict, PATHS, requestMarkdown, SUMMARY_RULE, ROLE_SUMMARY, tournament, type GateRole, type IntegrityMode, type ProjectBrief } from "./project.ts";
 import { builtInTools, peerNames, stringEnum, writesFiles } from "./workflow-utils.ts";
 import { GATE_PREFIX } from "./gates.ts";
 import type { Workflows as WorkflowsToken, WorkflowsState } from "./workflow-doc.ts";
@@ -166,6 +166,14 @@ export function planMarkdown(project: Readonly<Project>) {
 export async function writeProjectArtifacts(project: Readonly<Project>) {
   writeFileAtomic(artifactPath(project, "plan.md"), planMarkdown(project), 0o666);
   writeFileAtomic(artifactPath(project, "progress.md"), progressMarkdown(project), 0o666);
+}
+
+/** An orchestrator starts only on the text the user approved, which the stored brief renders: a missing request.md is written again, an edited one is refused. */
+async function requireApprovedRequest(project: Readonly<Project>) {
+  const approved = requestMarkdown(project.brief, project.mode);
+  const found = await readFile(project.requestPath, "utf8").catch((error) => { if (error?.code === "ENOENT") return undefined; throw error; });
+  if (found === undefined) writeFileAtomic(project.requestPath, approved, 0o666);
+  else if (found !== approved) throw new Error(`Teamwork project ${project.name} did not start: ${project.requestPath} differs from the text you approved. Delete the file to go on with the approved text, or propose the changed request under another name`);
 }
 
 export function progressMarkdown(project: Readonly<Project>) {
@@ -768,6 +776,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       if (isStopping(runtime, name)) return false;
       const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
       if (project?.status !== "approved" || project.orchestrator || !project.model) return false;
+      await requireApprovedRequest(project);
       await openOrchestrator(runtime, project, (_state, current) => {
         if (current.status !== "approved" || current.orchestrator) throw new Error(`Teamwork project ${name} is already ${current.status}`);
         current.status = "running"; current.startedAt = Date.now();

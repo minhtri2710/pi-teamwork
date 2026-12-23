@@ -1647,6 +1647,26 @@ test("/teamwork resume brings back a project that failed its last gate round at 
   } finally { await session.close(); }
 });
 
+test("an approved project that has not started refuses an edited request.md, and deleting the file brings the approved text back", async () => {
+  const { readFile, rm, writeFile } = await import("node:fs/promises");
+  const session = await runnerSession(async () => await turn("project_fail", { reason: "enough for this test" }));
+  try {
+    const model = session.ctx.model, { requestPath } = await session.project(), approved = await readFile(requestPath, "utf8");
+    session.ctx.model = undefined as any;
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.equal((await session.project()).status, "approved");
+    await writeFile(requestPath, approved + "One more requirement.");
+    session.ctx.model = model;
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /request\.md differs from the text you approved\. Delete the file/);
+    assert.equal((await session.project()).orchestrator, undefined, "nothing runs on the edited text");
+    await rm(requestPath);
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.ok((await session.project()).orchestrator, "the project started");
+    assert.equal(await readFile(requestPath, "utf8"), approved);
+  } finally { await session.close(); }
+});
+
 test("/teamwork resume brings back a project its orchestrator failed with project_fail, and refuses one that is a draft, runs or is unknown", async () => {
   const seen: string[] = [];
   const session = await runnerSession(resumingOrchestrator(seen, async () => await turn("project_fail", { reason: "cargo is not cached and the network is denied" })));

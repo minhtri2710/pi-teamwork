@@ -158,9 +158,8 @@ async function approveProject(runtime: DrivableRuntime, name: string, env: Pick<
     if (!project) throw new Error("Unknown teamwork project " + name);
     const request = requestMarkdown(project.brief, project.mode);
     if (shown !== undefined && shown !== request) throw new Error("The project draft changed while awaiting approval; review the latest request");
-    if (project.status === "draft" || project.status === "approved") {
-      if (await readFile(project.requestPath, "utf8").catch(() => undefined) !== request) throw new Error("The project request file does not match the draft; propose it again before approval");
-    }
+    // Later starts and resumes check the file themselves.
+    if (project.status === "draft" && await readFile(project.requestPath, "utf8").catch(() => undefined) !== request) throw new Error("The project request file does not match the draft; propose it again before approval");
     const already = project.status !== "draft";
     if (!already) { project.status = "approved"; project.approvedAt = Date.now(); }
     if (project.status === "approved" && !project.orchestrator && env.model) Object.assign(project, { model: { provider: env.model.provider, modelId: env.model.id }, thinking: env.thinkingLevel ?? "medium", settings: env.settings });
