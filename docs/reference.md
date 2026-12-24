@@ -123,7 +123,7 @@ git for-each-ref --format='%(refname)' refs/teamwork | xargs -n1 git update-ref 
 
 ## When a project stops
 
-- **Blocked**: it needs something from you. Pi shows the reason and asks you. Decide in the chat, or run `/teamwork resume <name> [note]`.
+- **Blocked**: it needs something from you. Pi shows the reason and asks you. Decide in the chat, or run `/teamwork resume <name> [note]`. After a decision in the chat, Pi shows you the project's name and the whole note its orchestrator will follow, and resumes only if you confirm. Without a screen to ask on, only the command resumes a project.
 - **Failed**: a milestone used all its rounds, the goal cannot be reached, or the orchestrator stopped working. `/teamwork resume` continues it.
 - **Stopped**: you stopped it.
 
@@ -263,7 +263,7 @@ You ask in plain words; these are the tools Pi uses for you.
 | `teamwork_transcript` | Reads a worker's conversation |
 | `teamwork_define_role` | Defines a role for this session |
 | `teamwork_project` | Proposes a project for you to approve |
-| `teamwork_project_resume` | Continues a project after you decided |
+| `teamwork_project_resume` | Continues a project after you decided; asks you to confirm |
 
 ## Limits and storage
 

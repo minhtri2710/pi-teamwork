@@ -27,7 +27,7 @@ import { openTeamworkPane } from "./pane.ts";
 import { CHAIN_PREFIX, createGatesExtension, GATE_PREFIX } from "./gates.ts";
 import { createOwnershipExtension } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, resumable, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
 import { paneSource, sessionStates, stateForSession, statusView, stopStatusOf, syncWidget, workflowStatus } from "./workflow-view.ts";
 import { DEFAULT_ROLES, type DrivableRuntime, type Task, WorkSchema, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState } from "./workflow-doc.ts";
 import { delegate, launch, launchBaseline, prepareWorkflow, reportOf, uncommittedWork, withDirty } from "./workflow-launch.ts";
@@ -586,16 +586,25 @@ export default function (pi: ExtensionAPI) {
     description:
       "Resume a blocked, failed or stopped teamwork project where it was, as /teamwork resume <name> [note] does: done" +
         " milestones stay, a fresh Project Orchestrator takes the current milestone on the session's selected model, and" +
-        " note reaches it as the user's decision. Call it only after the user confirmed, in this conversation, that the" +
-        " project goes on and what they approved; never on your own judgment.",
+        " note reaches it as the user's decision. The user is shown the name and the whole note and confirms them first;" +
+        " without a UI only the user's own /teamwork resume does it. Call it only after the user decided, in this" +
+        " conversation, that the project goes on and what they approved; never on your own judgment.",
     parameters: ResumeSchema,
     outputSchema: ResumeOutputSchema,
     promptGuidelines: [
       "Call teamwork_project_resume only after asking the user (ask_user_question when available) and getting their explicit decision; pass that decision as note. If they decline or do not answer, leave the project blocked."
     ],
-    async execute(_id, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
+    async execute(_id, params, signal, _onUpdate, ctx: ExtensionToolContext) {
+      signal?.throwIfAborted();
       if (!(await hasDurableRuntime(ctx, "pi-teamwork"))) throw new Error(`Unknown teamwork project ${params.name}`);
-      const { from, progress, model } = await resumeProject(await openRuntime(ctx), ctx, params.name, params.note);
+      if (!ctx.hasUI) throw new Error(`Only the user can resume project ${params.name}, and there is no UI to ask them: they run /teamwork resume ${params.name} [note] themselves. Nothing was resumed.`);
+      const runtime = await openRuntime(ctx);
+      const { status } = resumable(await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT), params.name);
+      // The orchestrator gets the note exactly as the user saw it.
+      const note = plain(params.note ?? "").trim();
+      const choice = await ctx.ui.select(`Resume teamwork project ${params.name} (${status})?\n\n${note ? `Its orchestrator is told this is your decision and follows it:\n\n${note}` : "Its orchestrator gets no note from you."}`, ["Resume", "Do not resume"], { signal, blockedKind: "permission" });
+      if (choice !== "Resume") throw new Error(`The user did not confirm resuming project ${params.name}; it stays ${status}. Ask them in chat what they want before calling this again.`);
+      const { from, progress, model } = await resumeProject(runtime, ctx, params.name, note);
       const structured = { name: params.name, from, progress };
       return {
         content: [

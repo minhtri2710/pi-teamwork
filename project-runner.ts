@@ -156,6 +156,13 @@ export type Project = {
 };
 /** The statuses /teamwork resume takes a project from. */
 export const RESUMABLE: readonly Project["status"][] = ["blocked", "failed", "stopped"];
+/** Project `name` when it can be resumed, else an error saying why not. */
+export function resumable(state: Readonly<WorkflowsState> | undefined, name: string): Project {
+  const project = state?.projects?.find((item) => item.name === name) as Project | undefined;
+  if (!project) throw new Error(`Unknown teamwork project ${name}`);
+  if (!RESUMABLE.includes(project.status)) throw new Error(`Teamwork project ${name} is ${project.status}; only a ${RESUMABLE.join(", ")} project resumes`);
+  return project;
+}
 /** The statuses a project has ended in for good unless resumed: an archive, and the one-line status, take only these. */
 export const ARCHIVABLE: readonly Project["status"][] = ["done", "failed", "stopped"];
 type DelegateParams = { mode: "single" | "parallel" | "chain"; tasks: { role: string; task: string; owns?: string[]; tools?: string[]; model?: string; level?: TaskLevel; thinking?: ModelThinkingLevel }[] };
@@ -1180,9 +1187,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings } = {}) {
       const check = (state: Readonly<WorkflowsState> | undefined) => {
         if (isStopping(runtime, name)) throw new Error(`Teamwork project ${name} is stopping; resume it once it stops`);
-        const project = state?.projects?.find((item) => item.name === name) as Project | undefined;
-        if (!project) throw new Error(`Unknown teamwork project ${name}`);
-        if (!RESUMABLE.includes(project.status)) throw new Error(`Teamwork project ${name} is ${project.status}; only a ${RESUMABLE.join(", ")} project resumes`);
+        const project = resumable(state, name);
         if (!env.model && !project.model) throw new Error(`Teamwork project ${name} has no model: select a Pi model and resume it again`);
         const busy = state!.workflows.find((workflow) => workflow.project === name && isActive(workflow));
         if (busy) throw new Error(`Workflow ${busy.id} of project ${name} is still being cancelled; resume it once it ends`);

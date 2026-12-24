@@ -2319,11 +2319,16 @@ test("with every model of its level in cooldown the project blocks instead of fa
       cooling = false;
       session.ctx.model = { provider: session.ctx.model.provider, id: "faux-1" };
       session.ctx.thinkingLevel = "low";
-      const result = await session.tools.teamwork_project_resume.execute("id", { name: "sum-cli", note: "faux-1's limit has reset; go on with it" }, undefined, undefined, session.ctx);
+      const asked: string[] = [];
+      const ctx = { ...session.ctx, hasUI: true, ui: { ...session.ctx.ui, select: async (title: string) => { asked.push(title); return "Resume"; } } };
+      const result = await session.tools.teamwork_project_resume.execute("id", { name: "sum-cli", note: "faux-1's limit has reset; go on with it" }, undefined, undefined, ctx);
+      assert.equal(asked.length, 1);
+      assert.match(asked[0], /sum-cli \(blocked\)\?[\s\S]*faux-1's limit has reset; go on with it$/);
       assert.match(result.content[0].text, /^Resumed teamwork project sum-cli \(was blocked\) on faux\/faux-1; a fresh Project Orchestrator runs it/);
       const resumed = await session.project();
       assert.deepEqual([resumed.status, resumed.blocker, resumed.attemptedModels, resumed.model?.modelId, resumed.thinking], ["running", undefined, undefined, "faux-1", "low"]);
-      await assert.rejects(session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, undefined, undefined, session.ctx), /sum-cli is running; only a blocked, failed, stopped project resumes/);
+      await assert.rejects(session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, undefined, undefined, ctx), /sum-cli is running; only a blocked, failed, stopped project resumes/);
+      assert.equal(asked.length, 1, "the user is not asked about a project that cannot resume");
       await session.until("the project's end", async () => (await session.project()).status === "done");
       const done = await session.project();
       assert.deepEqual(done.milestones!.map((milestone) => [milestone.id, milestone.status]), [["M1", "done"], ["M2", "done"]]);
@@ -2331,6 +2336,31 @@ test("with every model of its level in cooldown the project blocks instead of fa
       assert.match(seen.find((text) => text.includes("The user resumed this project"))!, /^faux-1 [\s\S]*It was blocked: The orchestrator's run ended without an answer[\s\S]*The user's decision, which they approved for this project and you follow:\\nfaux-1's limit has reset; go on with it/);
     } finally { stopFallbacks(); await session.close(); }
   });
+});
+
+test("teamwork_project_resume changes nothing when the user declines or dismisses the question, or there is no UI to ask", async () => {
+  let answer: string | undefined;
+  const session = await projectSession(async () => answer);
+  try {
+    await session.propose();
+    const { Workflows } = await import("./workflow-doc.ts");
+    const runtime = await getDurableRuntime(session.ctx, "pi-teamwork");
+    // With a model, so only the user's answer stands between the call and a new orchestrator.
+    await runtime.harness.commit(async (tx) => { Object.assign((await tx.doc(Workflows)).projects![0], { status: "blocked", blocker: { reason: "r", needs: "n" }, model: { provider: "p", modelId: "m" }, notified: true }); }, BACKGROUND_CONTEXT);
+    const before = structuredClone(await session.projects());
+    const note = `approved: ${"x".repeat(3900)}\nand push\u001b[2K the end`;
+    const resume = (ctx: any) => session.tools.teamwork_project_resume.execute("id", { name: "sum-cli", note }, undefined, undefined, ctx);
+    session.titles.length = 0;
+    for (answer of ["Do not resume", undefined]) await assert.rejects(resume(session.ctx), /did not confirm resuming project sum-cli; it stays blocked/);
+    assert.equal(session.titles.length, 2);
+    for (const title of session.titles) {
+      assert.match(title, /^Resume teamwork project sum-cli \(blocked\)\?/);
+      assert.ok(title.includes("x".repeat(3900)) && title.endsWith(" the end") && !title.includes("\u001b"), "the whole note is shown, without its escape sequences");
+    }
+    await assert.rejects(resume({ ...session.ctx, hasUI: false }), /\/teamwork resume sum-cli \[note\]/);
+    assert.equal(session.titles.length, 2, "nobody is asked without a UI");
+    assert.deepEqual(await session.projects(), before);
+  } finally { await session.close(); }
 });
 
 test("a gate task whose worker model hits 429 model_cooldown retries on the next model of its level: the round is not lost and the project ends done", async () => {
