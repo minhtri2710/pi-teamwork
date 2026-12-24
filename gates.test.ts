@@ -16,6 +16,7 @@ const Fake = defineExtension({
   name: "fake-tools",
   tools: [
     defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async (args) => (String(args.command).includes("fail") ? { output: [{ type: "text", text: "boom" }], isError: true } : { output: [{ type: "text", text: "ok" }] }) }),
+    defineTool({ name: "pi-background", description: "start", parameters: Type.Object({ command: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "Started background job bg-1." }] }) }),
     defineTool({ name: "edit", description: "edit", parameters: Type.Object({ path: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "edited" }] }) }),
   ],
 });
@@ -110,6 +111,16 @@ test("an unlisted bash command triggers the configured test gate without an edit
     const view = await (await harness.conversation(gated.id, C))!.context(C);
     assert.ok(view.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes("Output tail (untrusted):\\n\\nevidence-from-test-gate")));
   } finally {
+    await harness.close(C);
+  }
+});
+
+test("a background command that may write triggers the test gate; one that only reads does not", async () => {
+  for (const [command, gated] of [["npm run build", true], ["git status", false]] as const) {
+    const { harness, worker } = await setup([call("pi-background", { command }), fauxAssistantMessage("started"), fauxAssistantMessage("fixed"), fauxAssistantMessage("fixed again")]);
+    const conversation = await worker({ testCommand: "echo gate-ran; exit 1" });
+    await run(conversation);
+    assert.equal((await transcript(harness, conversation.id)).includes("gate-ran"), gated, command);
     await harness.close(C);
   }
 });

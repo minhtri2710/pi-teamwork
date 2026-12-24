@@ -168,7 +168,7 @@ You can ask Pi to define another role for the session, with its own instructions
 
 Projects have their gates. For a small job you can ask for one or both of these:
 
-- **A test command** (`testCommand`). It runs after a worker changed files or ran a shell command that may write. Unknown commands count as possible writes; recognized reads and check-only commands do not. A test script run through a recognized check command such as `npm test` does not by itself trigger the gate, even if the script writes files. If it fails, the worker is sent back.
+- **A test command** (`testCommand`). It runs after a worker changed files or ran a shell command that may write, in the background (`pi-background`) too. It does not wait for a background command that is still running. Unknown commands count as possible writes; recognized reads and check-only commands do not. A test script run through a recognized check command such as `npm test` does not by itself trigger the gate, even if the script writes files. If it fails, the worker is sent back.
 - **A review** (`review`). A separate reviewer reads the answer and can send the worker back. It uses the worker's model unless you name another (`reviewModel`), which makes the check more independent.
 
 Each can send a worker back twice. An answer that still does not pass is kept and marked `TESTS FAILING` or `UNVERIFIED` in the report.
@@ -179,6 +179,7 @@ A task can list the files and folders it owns (`owns`), up to 100. A folder ends
 
 - **Editing tools** are blocked outside the owned paths. Links are followed, so the file that would really change is what counts.
 - **Shell commands and scripts** cannot be blocked this way. They are checked afterwards: a changed file that nobody in the workflow owns is named in the report. The change is not undone. Files git ignores, and folders outside git, are not checked.
+- **Background commands** (`pi-background`) can write after the check, so a task with owned paths, or one limited to its scratch folder, may start only recognized reads and check-only commands there. The worker is told to run anything else as an ordinary shell command.
 - **Parallel tasks** may not own overlapping paths, even through symlinks. Such a workflow is refused before it starts.
 
 Without `owns`, a task may edit anything, except `challenger` and `verifier`, which may edit only in their scratch folder.

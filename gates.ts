@@ -24,7 +24,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { SEARCH_TOOLS_NAME } from "@minhtri2710/pi-durable-shared/search-tools";
 import { decodeCodemodeCalls, NO_WEAKENING, textOf } from "@minhtri2710/pi-durable-shared/worker-prompts";
-import { bashMayWrite } from "./shell-effects.ts";
+import { bashMayWrite, runsShell } from "./shell-effects.ts";
 
 /**
  * teamwork's own quality gates, installed in its Harness: no other extension is needed. `testCommand` runs after a run
@@ -126,7 +126,7 @@ function commandOf(args: unknown): string | undefined {
 
 /**
  * What the running run, from its first entry, changed: `edited` when a `write` or `edit` succeeded or a
- * `bash` call, failed or not, may have written files (a cut script argument counts as writing), `testFiles` the test files it wrote.
+ * `bash` or `pi-background` call, failed or not, may have written files (a cut script argument counts as writing), `testFiles` the test files it wrote.
  */
 export async function inspectRun(api: HookApi, context: Context): Promise<{ edited: boolean; testFiles: string[] }> {
   const first = await runOf(api, context);
@@ -137,7 +137,7 @@ export async function inspectRun(api: HookApi, context: Context): Promise<{ edit
   const files = new Set<string>();
   const nested = (name: string, args: unknown) => {
     if (name === "edit" || name === "write") { edited = true; const path = pathOf(args); if (path && isTestFile(path)) files.add(path); }
-    else if (name === "bash") { const command = commandOf(args); if (command === undefined || bashMayWrite(command)) edited = true; }
+    else if (runsShell(name)) { const command = commandOf(args); if (command === undefined || bashMayWrite(command)) edited = true; }
   };
   let cursor;
   do {
@@ -147,7 +147,7 @@ export async function inspectRun(api: HookApi, context: Context): Promise<{ edit
       if (ToolResultEntry.is(entry) && message?.role === "toolResult") {
         if (message.toolName === "codemode") {
           // A script's nested calls leave no entries of their own, only rows in its result's details.
-          for (const row of decodeCodemodeCalls(message)) if (row.status === "ok" || (row.name === "bash" && row.status === "error")) nested(row.name, row.args);
+          for (const row of decodeCodemodeCalls(message)) if (row.status === "ok" || (runsShell(row.name) && row.status === "error")) nested(row.name, row.args);
         } else if (typeof message.toolCallId === "string") { answered.add(message.toolCallId); if (!message.isError) ok.add(message.toolCallId); }
       } else if (message?.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) if (part.type === "toolCall" && typeof part.id === "string") calls.set(part.id, { name: part.name, args: part.arguments });
@@ -156,7 +156,7 @@ export async function inspectRun(api: HookApi, context: Context): Promise<{ edit
     cursor = page.next;
   } while (cursor);
   // A failed edit or write changed nothing, but a failed command may have written before it failed.
-  for (const id of answered) { const call = calls.get(id); if (call && (ok.has(id) || call.name === "bash")) nested(call.name, call.args); }
+  for (const id of answered) { const call = calls.get(id); if (call && (ok.has(id) || runsShell(call.name))) nested(call.name, call.args); }
   return { edited, testFiles: [...files].sort() };
 }
 

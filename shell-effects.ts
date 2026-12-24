@@ -45,6 +45,9 @@ function readsOnly(program: string, args: string[]): boolean {
   }
 }
 
+/** The worker tools that run their `command` in a shell. */
+export const runsShell = (tool: string) => tool === "bash" || tool === "pi-background";
+
 /** Only recognized reads and check commands skip the test gate. Unsupported syntax counts as a possible write. */
 export function bashMayWrite(command: string): boolean {
   let i = 0;

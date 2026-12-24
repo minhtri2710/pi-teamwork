@@ -1,6 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, defineExtension, hook, ToolResultEntry, ToolTask, type ConversationId, type EntryRecord, type Extension, type ToolDiagnostic, type Tx } from "@earendil-works/pi-durable";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
+import { bashMayWrite } from "./shell-effects.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
@@ -17,6 +18,7 @@ import { promisify } from "node:util";
  * A model-issued `bash` or `codemode` call is checked after it ran: the git dirty set before and after it, compared, names
  * the paths it changed; one outside the task's owns, its scratch directory and every peer's owns is flagged in the
  * result and in the report, not undone. Git-ignored files and a cwd outside a git work tree are not checked.
+ * A `pi-background` job writes after its call returned, where no check sees it, so a command that may write is refused.
  */
 
 const GLOB = /[*?[\]{}]/;
@@ -190,7 +192,7 @@ export function createOwnershipExtension(): Extension {
     name: "teamwork.ownership",
     hooks: [hook(ToolTask, {
       beforeTool: async (call, api, context) => {
-        if (call.name !== "edit" && call.name !== "write" && !checked(call)) return undefined;
+        if (call.name !== "edit" && call.name !== "write" && call.name !== "pi-background" && !checked(call)) return undefined;
         const config = await api.snapshot(Ownership, api.conversationId, context);
         if (!config?.owns || !config.cwd || !config.scratch) return undefined;
         if (checked(call)) {
@@ -198,6 +200,11 @@ export function createOwnershipExtension(): Extension {
           const before = await dirtySet(config.cwd, context.abortSignal);
           if (before) await api.memo(BEFORE, before, context);
           return undefined;
+        }
+        if (call.name === "pi-background") {
+          const { command } = call.arguments as { command?: unknown };
+          if (typeof command === "string" && !bashMayWrite(command)) return undefined;
+          return { block: "Blocked by teamwork ownership: this background command may write files after its call returns, where writes outside the paths this task owns cannot be checked. Run it with bash, with a larger timeout if it is long." };
         }
         const raw = (call.arguments as { path?: unknown }).path;
         if (typeof raw !== "string") return undefined;

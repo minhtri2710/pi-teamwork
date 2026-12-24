@@ -1479,6 +1479,65 @@ test("a path a parallel peer owns is not blamed on the task whose command saw it
   await closeDurableRuntime(ctx, "pi-teamwork");
 });
 
+/** Runs `run` while workers are offered a `pi-background` that starts its command and returns before it ended, as the real one; `started` lists the commands. */
+async function withBackground(run: (started: string[]) => Promise<void>) {
+  const { registerWorkerExtension } = await import("@minhtri2710/pi-durable-shared/worker-extensions");
+  const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
+  const { Type } = await import("typebox");
+  const started: string[] = [];
+  const unregister = registerWorkerExtension(defineExtension({ name: "workers.ext.pi-background", tools: [defineTool({ name: "pi-background", description: "start", parameters: Type.Object({ command: Type.String() }), execute: async (args) => { started.push(args.command as string); return { output: [{ type: "text", text: "Started background job bg-1." }] }; } })] }) as any);
+  try { await run(started); } finally { unregister(); }
+}
+
+test("a task with owns is refused a background command that may write, called directly or from a script, and may start one that only reads", async () => {
+  await withBackground(async (started) => {
+    const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession({ defaultTools: ["codemode"] });
+    const { fauxToolCall } = await import("@earendil-works/pi-ai");
+    const repo = await ownedRepo();
+    const call = (name: string, args: object) => fauxAssistantMessage([fauxToolCall(name, args as any)], { stopReason: "toolUse" });
+    const results: string[] = [], seen = (context: any) => { results.push(JSON.stringify(context.messages.at(-1))); };
+    const turns = () => [
+      call("pi-background", { command: "sleep 5; echo X >> b.txt" }),
+      (context: any) => { seen(context); return call("codemode", { code: "await tools.pi_background({ command: 'npm run build' });" }); },
+      (context: any) => { seen(context); return call("pi-background", { command: "npm test" }); },
+      (context: any) => { seen(context); return fauxAssistantMessage("done"); },
+    ] as any;
+    const run = async (owns?: string[]) => {
+      faux.setResponses(turns());
+      const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "t", tools: ["bash", "pi-background"], ...(owns ? { owns } : {}) }] }, undefined, undefined, { ...ctx, cwd: repo });
+      assert.equal(result.details.status, "done");
+    };
+    try {
+      await run(["a.txt"]);
+      for (const result of results.slice(0, 2)) assert.match(result, /Blocked by teamwork ownership: this background command may write files after its call returns/);
+      assert.match(results[2], /Started background job/);
+      assert.deepEqual(started, ["npm test"]);
+      started.length = 0;
+      await run();
+      assert.deepEqual(started, ["sleep 5; echo X >> b.txt", "npm run build", "npm test"], "a task without owns is not limited");
+    } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); }
+  });
+});
+
+test("a background command that may write, started from a script, runs the test command; one that only reads does not", async () => {
+  await withBackground(async () => {
+    const { tools, faux, ctx, fauxAssistantMessage } = await fauxSession({ defaultTools: ["codemode"] });
+    const { fauxToolCall } = await import("@earendil-works/pi-ai");
+    const repo = await ownedRepo();
+    const tested = async (command: string) => {
+      faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode", { code: `await tools.pi_background({ command: ${JSON.stringify(command)} });` })], { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+      const marker = agentJoin(repo, crypto.randomUUID());
+      const result = await tools.teamwork_workflow.execute("id", { mode: "single", testCommand: `touch ${marker}`, tasks: [{ role: "worker", task: "t", tools: ["pi-background"] }] }, undefined, undefined, { ...ctx, cwd: repo });
+      assert.equal(result.details.status, "done");
+      return existsSync(marker);
+    };
+    try {
+      assert.equal(await tested("npm run build"), true);
+      assert.equal(await tested("git status"), false);
+    } finally { await closeDurableRuntime(ctx, "pi-teamwork"); await (await import("node:fs/promises")).rm(repo, { recursive: true, force: true }); }
+  });
+});
+
 /** A session in a fresh git repository on the faux model, with teamwork's tools and commands, the notes it shows and the messages it sends; `respond` answers every model request. */
 async function runnerSession(respond: (context: any) => any, brief: object = {}) {
   const { execFileSync } = await import("node:child_process");
