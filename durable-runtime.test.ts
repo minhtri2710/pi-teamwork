@@ -798,6 +798,90 @@ test("a result does not enter while Pi is busy without a run, as when /tree writ
   } finally { await s.on.session_shutdown({ reason: "quit" }, s.ctx); }
 });
 
+/** A stored project that no orchestrator runs, for the reports it holds. */
+const storedProject = (name: string, over: object) => ({
+  name, cwd: WORK_DIR, requestPath: agentJoin(WORK_DIR, ".teamwork", "fixture", name, "request.md"), mode: "demo", status: "stopped", createdAt: 1, endedAt: 9,
+  brief: { name, objective: "Sum integers", purpose: "demo", audience: "me", path: "general", requirements: [], acceptance: [], ruledOut: [] }, ...over,
+});
+const failedRound = (workflow: string, round: number) => ({ round, workflow, at: round, pass: false, verdicts: [{ role: "critic", verdict: "REVISE", reason: `finding ${workflow}` }] });
+
+for (const kind of ["workflow", "project"] as const) for (const reopened of [false, true]) test(`a ${kind} delivery under way when its session ends${reopened ? " and is opened again" : ""} sends nothing more, though another session goes on, and the rest arrives once on reopening`, async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { sessionStates } = await import("./workflow-view.ts");
+  const other = await fauxSession();
+  await other.tools.teamwork_define_role.execute("id", { name: "r3", instructions: "i" }, undefined, undefined, other.ctx);
+  const task = (output: string) => ({ role: "explorer", task: "t", instructions: "i", provider: "p", modelId: "m", thinkingLevel: "off", tools: ["read"], status: "done", output });
+  const held = {
+    workflow: (state: any, anchor: string) => { for (const id of ["w1", "w2", "w3"]) state.workflows.push({ id, mode: "single", cwd: WORK_DIR, tasks: [task(`finding ${id}`)], status: "done", async: true, anchor }); },
+    project: (state: any, anchor: string) => { state.projects = [storedProject("p", { anchor, milestones: [{ ...PLAN[0], status: "running", maxRounds: 6, gates: [failedRound("w1", 1), failedRound("w2", 2), failedRound("w3", 3)] }] })]; },
+  };
+  try {
+    const s = await branchedSession(), dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-ended-")), sid = s.ctx.sessionManager.getSessionId();
+    s.ctx.sessionManager.getSessionDir = () => dir;
+    const findings = () => s.sent.map((item) => /finding \w+/.exec(item.message.content)![0]);
+    const reopen = async () => { s.on.session_start({}, s.ctx); await s.until("the rest", () => s.sent.length >= 3); };
+    try {
+      await s.tools.teamwork_define_role.execute("id", { name: "r4", instructions: "i" }, undefined, undefined, s.ctx);
+      await s.tree(s.start);
+      const { harness } = await getDurableRuntime(s.ctx, "pi-teamwork"), commit = harness.commit.bind(harness), state = sessionStates.get(sid)!;
+      await commit(async (tx) => { held[kind](await tx.doc(s.Workflows), s.launch); }, BACKGROUND_CONTEXT);
+      let ending: Promise<void> | undefined;
+      harness.commit = (async (...args: Parameters<typeof commit>) => {
+        const saved = await commit(...args);
+        if (s.sent.length && !ending) {
+          ending = s.on.session_shutdown({ reason: "quit" }, s.ctx);
+          if (reopened) { await ending; await reopen(); }
+        }
+        return saved;
+      }) as typeof harness.commit;
+      await s.tree(s.launch);
+      await s.until("the quit", () => ending !== undefined);
+      await ending;
+      await state.delivering;
+      if (!reopened) {
+        assert.deepEqual(findings(), ["finding w1"], "nothing is sent after the quit");
+        await reopen();
+      }
+      await s.settled();
+      assert.deepEqual(findings(), ["finding w1", "finding w2", "finding w3"]);
+    } finally { await s.on.session_shutdown({ reason: "quit" }, s.ctx); await rm(dir, { recursive: true, force: true }); }
+  } finally { await other.on.session_shutdown({ reason: "quit" }, other.ctx); }
+});
+
+test("a project whose reports are held does not hold back those of a project on the current branch", async () => {
+  const s = await branchedSession();
+  const held = {
+    round: { milestones: [{ ...PLAN[0], status: "running", gates: [failedRound("g1", 1)] }] },
+    milestone: { milestones: [{ ...PLAN[0], status: "done" }, { ...PLAN[1], status: "running" }] },
+    end: { status: "done", milestones: [] },
+  };
+  try {
+    await s.tools.teamwork_define_role.execute("id", { name: "r5", instructions: "i" }, undefined, undefined, s.ctx);
+    const { harness } = await getDurableRuntime(s.ctx, "pi-teamwork");
+    for (const [kind, over] of Object.entries(held)) {
+      s.sent.length = 0;
+      await harness.commit(async (tx) => { (await tx.doc(s.Workflows)).projects = [storedProject(`away-${kind}`, { ...over, anchor: s.launch }), storedProject(`here-${kind}`, { status: "done", milestones: [], anchor: s.start })] as any; }, BACKGROUND_CONTEXT);
+      await s.tree(s.start);
+      await s.settled();
+      assert.deepEqual(s.sent.map((item) => /project (\S+) is done/.exec(item.message.content)?.[1]), [`here-${kind}`]);
+    }
+  } finally { await s.on.session_shutdown({ reason: "quit" }, s.ctx); }
+});
+
+test("a delivery still to be retried when its session ends leaves no state for it", async () => {
+  const { sessionStates } = await import("./workflow-view.ts");
+  const s = await branchedSession(), sid = s.ctx.sessionManager.getSessionId();
+  s.faux.setResponses([s.fauxAssistantMessage("found it")]);
+  s.ctx.isIdle = () => false;
+  await s.run();
+  await s.until("the end", async () => (await s.workflows()).workflows[0].status === "done");
+  await s.settled();
+  await s.on.session_shutdown({ reason: "quit" }, s.ctx);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(sessionStates.has(sid), false);
+  assert.equal(s.sent.length, 0);
+});
+
 test("a shutdown that runs while the worker MCP servers connect leaves no runtime and no holder behind", async () => {
   const { tools, on, ctx } = await fauxSession();
   const opening = tools.teamwork_define_role.execute("id", { name: "r2", instructions: "i" }, undefined, undefined, ctx);

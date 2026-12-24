@@ -304,7 +304,8 @@ export default function (pi: ExtensionAPI) {
       // send while /tree writes its summary would land on a branch being left. One held until the user is back goes the same
       // way, so it may start a turn. Nothing may be awaited between these checks and the send.
       const send = (anchor: string | null | undefined, message: Parameters<typeof pi.sendMessage>[0], triggerTurn: boolean): "sent" | "held" | "later" => {
-        if (s.busy || !isCurrent()) return "later";
+        // The session may have ended, or been opened anew, while another one keeps this instance current.
+        if (s.busy || !isCurrent() || sessionStates.get(sessionId) !== s) return "later";
         if (!onBranch(manager, anchor ?? null)) return "held";
         if (!s.isIdle?.()) { retryDelivery(sessionId, runtime); return "later"; }
         pi.sendMessage(message, { deliverAs: "followUp", triggerTurn });
@@ -331,14 +332,15 @@ export default function (pi: ExtensionAPI) {
       }
       // A project's progress reaches the session as it happens, without starting a turn: each failed gate round and settled
       // tournament round, each milestone a fresh orchestrator takes over from, then its end, which covers the last milestone.
-      projects: for (const project of state?.projects ?? []) {
+      for (const project of state?.projects ?? []) {
         const progress = artifactPath(project, "progress.md"), total = project.milestones?.length ?? 0;
-        // Milestone by milestone, as held reports of several arrive together.
+        // Milestone by milestone, as held reports of several arrive together. Nothing is awaited after a held one, so the
+        // project's later ones are held too.
         for (const [index, milestone] of (project.milestones ?? []).entries()) {
           for (const event of milestoneEvents(project, milestone)) {
             const sent = send(project.anchor, { customType: "pi-teamwork-project", content: plain(event.text), display: true }, false);
             if (sent === "later") return;
-            if (sent === "held") continue projects;
+            if (sent === "held") continue;
             await runtime.harness.commit(async (tx) => {
               const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id);
               const stored = [...current?.gates ?? [], ...(current?.tournaments ?? []).flatMap((item) => item.rounds)].find((item) => item.workflow === event.round.workflow);
@@ -356,7 +358,7 @@ export default function (pi: ExtensionAPI) {
               },
               false);
             if (sent === "later") return;
-            if (sent === "held") continue projects;
+            if (sent === "held") continue;
             await runtime.harness.commit(async (tx) => {
               const current = (await tx.doc(Workflows)).projects
                 ?.find((item) => item.name === project.name)
