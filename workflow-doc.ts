@@ -63,6 +63,8 @@ export type Workflow = {
   head?: string;
   async?: boolean;
   notified?: boolean;
+  /** The session entry it was launched at: its result enters the conversation only on a branch that holds it. Unset for a project's workflows. */
+  anchor?: string | null;
   compaction?: CompactionSettings & JsonValue;
   codemode?: WorkerCodemode;
   review?: boolean;
@@ -233,5 +235,5 @@ export type DrivableRuntime = DurableRuntime & {
   flushUsage?: () => Promise<void>
 };
 /** What a workflow takes from the session that starts it, as plain values: a durable tool passes those stored on its project. */
-export type WorkflowEnv = { cwd: string; modelRegistry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">; model: { provider: string; id: string } | undefined; thinkingLevel: ModelThinkingLevel | undefined; settings: ProjectSettings };
+export type WorkflowEnv = { cwd: string; modelRegistry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">; model: { provider: string; id: string } | undefined; thinkingLevel: ModelThinkingLevel | undefined; settings: ProjectSettings; anchor?: string | null };
 export type WorkParams = Static<typeof WorkSchema>;

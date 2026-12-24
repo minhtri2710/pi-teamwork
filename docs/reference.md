@@ -145,6 +145,18 @@ A workflow can run in the background, and its result then arrives as a message. 
 
 In a parallel workflow the workers can write to each other while they run. Gates cannot.
 
+### Moving to another branch with `/tree`
+
+Workers and projects keep running when you move to another branch, but what they report enters the conversation only on the branch they were started on, or on one that continues from that point. Until you go back, it waits, also after Pi is closed and reopened:
+
+- Pi tells you once when a result starts to wait, and the status bar counts the waiting results.
+- Go back with `/tree` and it arrives, which may start a turn.
+- Or ask Pi to read a workflow's result where you are. The result still arrives on its own branch later.
+
+A project that needs your decision shows its question at once on any branch. Go back to answer it, or run `/teamwork resume <name> [note]` from where you are; its reports still go to the first branch. When Pi resumes a project after a decision in the chat, its reports move to that chat's branch.
+
+If you make several branches after the launch, the first one you are on when the result is ready gets it.
+
 ## Roles
 
 | Role | What it does | Can edit files |
@@ -260,7 +272,7 @@ You ask in plain words; these are the tools Pi uses for you.
 | --- | --- |
 | `teamwork_workflow` | Starts tasks |
 | `teamwork_send` | Sends a follow-up to a finished worker |
-| `teamwork_status` | Shows the projects and running workflows |
+| `teamwork_status` | Shows the projects and running workflows, and the results waiting on another branch |
 | `teamwork_transcript` | Reads a worker's conversation |
 | `teamwork_define_role` | Defines a role for this session |
 | `teamwork_project` | Proposes a project for you to approve |

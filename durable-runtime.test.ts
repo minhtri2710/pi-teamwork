@@ -27,7 +27,8 @@ const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", 
 function context(sessionId: string) {
   return {
     cwd: WORK_DIR,
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getEntries: () => [] },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getEntries: () => [], getLeafId: () => null },
+    isIdle: () => true,
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" },
   } as any;
 }
@@ -699,14 +700,16 @@ async function fauxSession(settings: object = {}, recordMessages = true) {
   const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
   const on: Record<string, Function> = {}, tools: Record<string, any> = {}, sent: any[] = [];
   const manager = SessionManager.inMemory(WORK_DIR);
-  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => {
+  /** Loads the extension, as each Pi process does. */
+  const load = () => teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { on[name] = fn; }, getSettings: () => settings, sendMessage: (message: any, options: any) => {
     sent.push({ message, options });
     if (recordMessages) manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
   } } as any);
+  load();
   const faux = fauxProvider(), model = faux.getModel();
   const registry = { getAll: () => [model], find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), sessionManager: manager, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {} } };
-  return { tools, on, sent, faux, ctx, Workflows, fauxAssistantMessage, workflows: async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))! };
+  return { load, tools, on, sent, faux, ctx, Workflows, fauxAssistantMessage, workflows: async () => (await (await getDurableRuntime(ctx, "pi-teamwork")).harness.snapshot(Workflows, BACKGROUND_CONTEXT))! };
 }
 
 test("an async workflow whose task cannot start is reported once, without another task to settle", async () => {
@@ -722,6 +725,77 @@ test("an async workflow whose task cannot start is reported once, without anothe
   assert.match(sent[0].message.content, new RegExp(`${id}[\\s\\S]*failed[\\s\\S]*no conversation`));
   assert.equal((await workflows()).workflows.find((item) => item.id === id)!.notified, true);
   await on.session_shutdown({ reason: "quit" }, ctx);
+});
+
+/** A session of two branches: the launch happens after the second prompt, and moving to `start` leaves it. */
+async function branchedSession() {
+  const session = await fauxSession(), { ctx, on, sent } = session, manager = ctx.sessionManager as SessionManager;
+  const notes: string[] = [], statuses: Record<string, string | undefined> = {};
+  Object.assign(ctx, { hasUI: true, ui: { notify: (text: string) => notes.push(text), setStatus: (key: string, text?: string) => { statuses[key] = text; }, setWidget: () => {} } });
+  const user = (content: string) => manager.appendMessage({ role: "user", content, timestamp: Date.now() });
+  user("hello");
+  const start = manager.appendMessage(session.fauxAssistantMessage("hi"));
+  user("look into the parser");
+  const launch = manager.appendMessage(session.fauxAssistantMessage("starting it"));
+  const tree = async (id: string) => { manager.branch(id); await on.session_tree({ newLeafId: id }, ctx); };
+  const until = async (what: string, ready: () => unknown) => { const deadline = Date.now() + 5000; while (!(await ready())) { assert.ok(Date.now() < deadline, `timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  const settled = async () => { await on.agent_settled({}, ctx); };
+  const run = async () => (await session.tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "explorer", task: "t" }] }, undefined, undefined, ctx)).details.workflowId as string;
+  return { ...session, sent, manager, notes, statuses, start, launch, tree, until, settled, run };
+}
+
+test("a result that arrives after /tree left its branch waits across a reopen, can be read, and enters the conversation once when the user returns", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const s = await branchedSession(), dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-tree-"));
+  s.ctx.sessionManager.getSessionDir = () => dir;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  s.faux.setResponses([async () => { await gate; return s.fauxAssistantMessage("the parser is fine"); }] as any);
+  try {
+    const id = await s.run();
+    assert.equal((await s.workflows()).workflows[0].anchor, s.launch);
+    // The launch leaves the model's context, not the branch.
+    s.manager.appendCompaction("summary", null, 10);
+    const old = s.manager.getLeafId()!;
+    await s.tree(s.start);
+    release();
+    await s.until("the notice", () => s.notes.length);
+    assert.match(s.notes[0], new RegExp(`workflow ${id} done on another branch.*a point after "look into the parser"`));
+    assert.match(s.statuses["pi-teamwork"]!, /1 result on another branch/);
+    await s.settled();
+    const read = (await s.tools.teamwork_status.execute("id", { workflowId: id }, undefined, undefined, s.ctx)).content[0].text;
+    assert.match(read, /the parser is fine/);
+    assert.deepEqual([s.sent.length, s.notes.length, (await s.workflows()).workflows[0].notified], [0, 1, undefined], "reading it delivers nothing, and the user is told once");
+    await s.on.session_shutdown({ reason: "quit" }, s.ctx);
+    s.load();
+    s.on.session_start({}, s.ctx);
+    await s.until("the notice of the reopened session", () => s.notes.length === 2);
+    await s.settled();
+    assert.equal(s.sent.length, 0);
+    await s.tree(old);
+    await s.until("the delivery", async () => (await s.workflows()).workflows[0].notified);
+    await s.settled();
+    assert.equal(s.sent.length, 1);
+    assert.match(s.sent[0].message.content, /the parser is fine/);
+    assert.equal(s.sent[0].options.triggerTurn, true);
+    assert.equal(s.statuses["pi-teamwork"], undefined);
+    assert.ok(s.manager.getBranch().some((entry) => entry.type === "custom_message"), "it is on its own branch");
+  } finally { release(); await s.on.session_shutdown({ reason: "quit" }, s.ctx); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a result does not enter while Pi is busy without a run, as when /tree writes its summary, and follows without an event", async () => {
+  const s = await branchedSession();
+  s.faux.setResponses([s.fauxAssistantMessage("found it")]);
+  let idle = false;
+  s.ctx.isIdle = () => idle;
+  try {
+    await s.run();
+    await s.until("the end", async () => (await s.workflows()).workflows[0].status === "done");
+    await s.settled();
+    assert.equal(s.sent.length, 0);
+    idle = true;
+    await s.until("the delivery", () => s.sent.length === 1);
+  } finally { await s.on.session_shutdown({ reason: "quit" }, s.ctx); }
 });
 
 test("a shutdown that runs while the worker MCP servers connect leaves no runtime and no holder behind", async () => {
@@ -1697,7 +1771,7 @@ test("a background command that may write, started from a script, runs the test 
 });
 
 /** A session in a fresh git repository on the faux model, with teamwork's tools and commands, the notes it shows and the messages it sends; `respond` answers every model request. */
-async function runnerSession(respond: (context: any) => any, brief: object = {}) {
+async function runnerSession(respond: (context: any) => any, brief: object = {}, manager: object = {}) {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp } = await import("node:fs/promises");
   const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
@@ -1710,6 +1784,7 @@ async function runnerSession(respond: (context: any) => any, brief: object = {})
   faux.setResponses(Array.from({ length: 60 }, () => respond));
   const registry = { getAll: () => faux.models, find: (_provider: string, id: string) => faux.getModel(id) ?? model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const ctx = { ...context(`memory-${crypto.randomUUID()}`), cwd: repo, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { notify: (text: string) => notes.push(text), setStatus: () => {}, setWidget: () => {} } };
+  Object.assign(ctx.sessionManager, manager);
   await tools.teamwork_project.execute("id", { action: "propose", name: "sum-cli", objective: "Print the sum of integer arguments", purpose: "demo", audience: "me", path: "general", requirements: [{ id: "R1", text: "sums integers", verify: { kind: "tests", detail: "node --test" } }, { id: "R2", text: "rejects non-integers with exit 2", verify: { kind: "tests", detail: "node --test" } }], acceptance: ["node sum.js 1 2 prints 3"], ruledOut: ["read-tests"], ...brief }, undefined, undefined, ctx);
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   const state = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!;
@@ -2600,6 +2675,32 @@ test("teamwork_project_resume changes nothing when the user declines or dismisse
   } finally { await session.close(); }
 });
 
+test("a blocked project's question waits on its branch, reaches the user at once, and only the model's resume moves the project to the new branch", async () => {
+  const leaves = { old: "a1", fresh: "b1" };
+  let leaf = leaves.old;
+  const session = await runnerSession(resumingOrchestrator([], async () => await turn("project_block", { reason: "cargo fetch failed", needs: "approve fetching the crates" })), {}, {
+    getLeafId: () => leaf, getEntry: (id: string) => ({ id }), getBranch: (id = leaf) => [{ id, type: "message", message: { role: "user", content: "build it" } }],
+  });
+  const blocked = () => session.until("the block", async () => (await session.project()).status === "blocked");
+  const questions = () => session.sent.filter((item) => /is blocked and waits for you/.test(item.message.content));
+  Object.assign(session.ctx, { hasUI: true, ui: { ...session.ctx.ui, select: async () => "Resume" } });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.equal((await session.project()).anchor, leaves.old);
+    leaf = leaves.fresh;
+    await blocked();
+    await session.until("the notice", async () => session.notes.some((note) => /blocked and waits for you: cargo fetch failed\. It needs: approve fetching the crates\. Go back with \/tree/.test(note)));
+    assert.equal(session.sent.length, 0, "nor its progress");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.equal((await session.project()).anchor, leaves.old, "the user's command only answers");
+    await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+    await session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, undefined, undefined, session.ctx);
+    assert.equal((await session.project()).anchor, leaves.fresh);
+    await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+    assert.equal(questions().length, 0);
+  } finally { await session.close(); }
+});
+
 test("teamwork_project_resume changes nothing when its call is aborted after the user confirmed, up to the commit", async () => {
   const controllers: AbortController[] = [];
   // Aborted before the tool goes on, then while the resume checks the request file, then (below) as its last write resolves.
@@ -2764,7 +2865,7 @@ test("/teamwork status ends with the session's recent durable traces, and a tele
   faux.setResponses([async () => await turn("looked")]);
   const registry = { getAll: () => faux.models, find: () => model, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
   const sid = `disk-${crypto.randomUUID()}`;
-  const ctx = { ...context(sid), sessionManager: { getSessionId: () => sid, getSessionDir: () => dir }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {}, setWidget: () => {}, notify: (text: string) => notes.push(text) } };
+  const ctx = { ...context(sid), sessionManager: { getSessionId: () => sid, getSessionDir: () => dir, getLeafId: () => null }, modelRegistry: registry, model: { provider: model.provider, id: model.id }, thinkingLevel: "off", hasUI: false, ui: { setStatus: () => {}, setWidget: () => {}, notify: (text: string) => notes.push(text) } };
   try {
     await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "explorer", task: "look" }] }, undefined, undefined, ctx);
     // A runtime's last second of telemetry is flushed when it closes.

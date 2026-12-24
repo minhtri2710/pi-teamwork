@@ -307,6 +307,7 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
     ...await launchBaseline(env.cwd),
     ...(gate ? { gate } : {}),
     ...(params.async ? { async: true } : {}),
+    ...(env.anchor !== undefined ? { anchor: env.anchor } : {}),
     ...env.settings,
     ...(params.review
       ? {

@@ -6,6 +6,7 @@ import { guards, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-h
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { formatElapsed, preview, stopStatus, type StatusHolder } from "@minhtri2710/pi-durable-shared/status";
 import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
 import { callSummary, capOutput } from "./workflow-utils.ts";
 import { brief, checklist, MARK, rolesSummary, taskNames, type ChecklistKind } from "./workflow-state.ts";
 import { plainDetail, PROJECT_ROW, type DetailLine, type PaneWorkflow } from "./pane.ts";
@@ -19,6 +20,10 @@ import { cancelWorkflows } from "./workflow-drive.ts";
 type SessionUiState = StatusHolder & {
   runtime?: DrivableRuntime;
   sessionManager?: ExtensionContext["sessionManager"];
+  isIdle?: () => boolean;
+  ui?: Ui;
+  /** The waiting results the user was told of. */
+  told?: Set<string>;
   sendingResults?: Set<string>;
   /** Why the session start failed, until a later open succeeds. */
   startError?: string;
@@ -102,7 +107,46 @@ export function stopStatusOf(sessionId: string, ui?: Ui) {
   if (s) { s.widget = undefined; s.widgetShown = false; s.state = undefined; }
   ui?.setWidget(WIDGET_KEY, undefined);
 }
-/** Redraws on every workflow or parked-call change. The status bar has no entry: the checklist above the editor says it all. */
+type SessionManager = ExtensionContext["sessionManager"];
+/** Whether a workflow's result is still to enter the conversation. */
+export const undelivered = (workflow: Readonly<Workflow>) =>
+  workflow.async === true && !workflow.project && !workflow.notified && workflow.status !== "running" && workflow.status !== "cancelling" && workflow.tasks.every((task) => task.status !== "running");
+/** Whether a project's end, or its question to the user, is still to enter the conversation. */
+export const unreported = (project: Readonly<Project>) => (project.status === "done" || project.status === "failed" || project.status === "blocked") && !project.notified;
+/** What has ended but waits, as the user left the branch it was started on: a key and the notice that tells the user of it. */
+export function waitingResults(state: Readonly<WorkflowsState> | undefined, manager: SessionManager | undefined) {
+  if (!state || !manager) return [];
+  const away = (item: { anchor?: string | null }) => !onBranch(manager, item.anchor ?? null);
+  // A user message is selected by going before it, so the way back is a point after the prompt, not the prompt.
+  const place = (anchor: string | null | undefined) => {
+    const entry = manager.getBranch(anchor ?? undefined).findLast((item) => item.type === "message" && item.message.role === "user");
+    const content = entry?.type === "message" && entry.message.role === "user" ? entry.message.content : "";
+    const text = typeof content === "string" ? content : content.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ");
+    return text.trim() ? `a point after "${preview(text)}"` : "the branch it was started on";
+  };
+  return [
+    ...state.workflows.filter((workflow) => undelivered(workflow) && away(workflow)).map((workflow) => ({
+      key: workflow.id,
+      notice: `Teamwork workflow ${workflow.id} ${workflow.status} on another branch. Its result waits: go back with /tree to ${place(workflow.anchor)}, or ask me to read it.`
+    })),
+    ...(state.projects as Project[] | undefined ?? []).filter((project) => unreported(project) && away(project)).map((project) => ({
+      key: `project ${project.name} ${project.endedAt}`,
+      notice: project.status === "blocked"
+        ? `Teamwork project ${project.name}, started on another branch, is blocked and waits for you: ${project.blocker?.reason ?? "no reason given"}. It needs: ${project.blocker?.needs ?? "not stated"}. Go back with /tree to ${place(project.anchor)} to answer, or run /teamwork resume ${project.name} [note].`
+        : `Teamwork project ${project.name} ${project.status} on another branch. Its report waits: go back with /tree to ${place(project.anchor)}.`
+    }))
+  ];
+}
+/** The status-bar text while results wait. The checklist above the editor says all else. */
+const waitingStatus = (count: number) => count ? `teamwork ${count} result${count === 1 ? "" : "s"} on another branch · /tree` : undefined;
+/** Tells the user once of each result that waits, and shows how many do. */
+export function showWaiting(s: SessionUiState, state: Readonly<WorkflowsState> | undefined) {
+  const waiting = waitingResults(state, s.sessionManager), told = s.told ?? new Set();
+  for (const item of waiting) if (!told.has(item.key)) s.ui?.notify(replaceControlCharacters(item.notice), "info");
+  s.told = new Set(waiting.map((item) => item.key));
+  s.ui?.setStatus(STATUS.status, waitingStatus(waiting.length));
+}
+/** Redraws on every workflow or parked-call change. */
 export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
   ...STATUS,
   doc: Workflows,
@@ -110,7 +154,7 @@ export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
   render(state: Readonly<WorkflowsState>) {
     s.state = state;
     syncWidget(s, ui, mode);
-    return { status: undefined, lines: [] };
+    return { status: waitingStatus(waitingResults(state, s.sessionManager).length), lines: [] };
   },
 });
 /** What a workflow's tasks are doing: status, time, a parked approval, the last tool call and when the worker last wrote. */

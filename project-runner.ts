@@ -149,6 +149,8 @@ export type Project = {
   name: string; cwd: string; brief: ProjectBrief; mode: IntegrityMode; status: "draft" | "approved" | "running" | "blocked" | "done" | "failed" | "stopped"; requestPath: string; createdAt: number; approvedAt?: number;
   model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings;
   milestones?: Milestone[]; current?: string; orchestrator?: Orchestrator; startedAt?: number; endedAt?: number; error?: string; blocker?: Blocker; notified?: boolean;
+  /** The session entry it was approved at, or resumed at by the model: what it reports enters the conversation only on a branch that holds it. */
+  anchor?: string | null;
   /** Models (provider/id) its orchestrators failed on with a transient error since its milestone began or it was resumed: a fallback skips them. */
   attemptedModels?: string[];
   /** Hidden from status and the pane, still listed by /teamwork projects; only an ended project is archived, and a resume clears it. */
@@ -1188,7 +1190,7 @@ export function createProjectRunner(deps: RunnerDeps) {
      * milestone gets MAX_GATE_ROUNDS more gate rounds. `env` holds the session's model, thinking level and worker
      * settings: with a model they replace the project's, so a resume can move off a model that fails.
      */
-    async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings } = {}, signal?: AbortSignal) {
+    async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings; anchor?: string | null } = {}, signal?: AbortSignal) {
       const check = (state: Readonly<WorkflowsState> | undefined) => {
         signal?.throwIfAborted();
         if (isStopping(runtime, name)) throw new Error(`Teamwork project ${name} is stopping; resume it once it stops`);
@@ -1216,7 +1218,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       ].join("\n\n");
       await openOrchestrator(runtime, { ...project, ...settings }, (state, current) => {
         check(state);
-        Object.assign(current, settings, { status: "running", notified: false });
+        Object.assign(current, settings, { status: "running", notified: false }, env.anchor !== undefined ? { anchor: env.anchor } : {});
         delete current.endedAt; delete current.error; delete current.blocker; delete current.attemptedModels; delete current.archived;
         const milestone = current.milestones?.find((item) => item.id === current.current);
         if (milestone) milestone.maxRounds = nextRound(milestone) - 1 + MAX_GATE_ROUNDS;
