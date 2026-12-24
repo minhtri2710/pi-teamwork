@@ -127,7 +127,7 @@ git for-each-ref --format='%(refname)' refs/teamwork | xargs -n1 git update-ref 
 - **Failed**: a milestone used all its rounds, the goal cannot be reached, or the orchestrator stopped working. `/teamwork resume` continues it.
 - **Stopped**: you stopped it.
 
-A resumed project keeps its finished milestones, uses the model you have selected now, and gets three more rounds for the current milestone. Select another model first if the old one ran into a limit.
+A resumed project keeps its finished milestones, uses the model you have selected now, and gets three more rounds for the current milestone. Select another model first if the old one ran into a limit. The new orchestrator reads why the project stopped in a separate message marked as untrusted; only your note counts for pi-guards as what you want.
 
 If a workflow fails or is cancelled, its report lists files that changed since launch and are still uncommitted. It also names files you had not committed before the launch that changed since and are now clean: a worker may have committed, reverted or stashed your edits. Without a launch snapshot, it cannot exclude pre-existing changes.
 
@@ -250,7 +250,7 @@ A task can be given its own list of tools in place of its role's.
 
 **Project rules.** Workers get your `AGENTS.md` or `CLAUDE.md` files: the one in Pi's agent folder and those from the top folder down to the working folder. Together they are cut to 20,000 characters.
 
-**Approvals.** With pi-guards installed, a worker's risky commands, flagged edits and MCP calls wait for you, unless a judge you set up in pi-guards clears them. MCP tools that their server marks as read-only run without asking.
+**Approvals.** With pi-guards installed, a worker's risky commands, flagged edits and MCP calls wait for you, unless a judge you set up in pi-guards clears them. MCP tools that their server marks as read-only run without asking. The judge reads the worker's task and your note on a resumed project as what you want, not text other agents wrote. A compaction summary may repeat such text, so it does not count either: after a compaction of a long run the task or note may no longer count, and more calls wait for you.
 
 ## Tools Pi calls
 

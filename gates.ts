@@ -80,6 +80,8 @@ async function noteOn(tx: Tx, conversationId: ConversationId, text: string): Pro
 export const GATE_PREFIX = "[teamwork gate] ";
 /** Starts the message that gives a chain step the earlier steps' output: written by other workers, never the user's intent. */
 export const CHAIN_PREFIX = "[teamwork chain] ";
+/** Starts the user message pi-durable replaces a compacted history with (it does not export it): a model wrote it from tool output too. */
+export const SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:";
 
 const MAX_ROUNDS = 2, MAX_FIXES = 2;
 const MAX_TRANSCRIPT = 60_000, MAX_TASK = 12_000, MAX_CALL = 2_000, OUTPUT_TAIL = 8_000, MAX_REVIEW_TURNS = 8, TIMEOUT_SECONDS = 15 * 60;

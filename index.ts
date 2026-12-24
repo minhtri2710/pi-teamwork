@@ -26,10 +26,10 @@ import { capOutput, PEER_PREFIX, stringEnum } from "./workflow-utils.ts";
 import { createMessaging } from "./messaging.ts";
 import { brief } from "./workflow-state.ts";
 import { openTeamworkPane } from "./pane.ts";
-import { CHAIN_PREFIX, createGatesExtension, GATE_PREFIX } from "./gates.ts";
+import { CHAIN_PREFIX, createGatesExtension, GATE_PREFIX, SUMMARY_PREFIX } from "./gates.ts";
 import { createOwnershipExtension } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
-import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, resumable, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
+import { artifactPath, createProjectRunner, EARLIER_PREFIX, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, resumable, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
 import { paneSource, sessionStates, stateForSession, statusView, stopStatusOf, syncWidget, workflowStatus } from "./workflow-view.ts";
 import { DEFAULT_ROLES, type DrivableRuntime, type Task, WorkSchema, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState } from "./workflow-doc.ts";
 import { delegate, launch, launchBaseline, prepareWorkflow, reportOf, uncommittedWork, withDirty } from "./workflow-launch.ts";
@@ -169,7 +169,7 @@ async function openRuntime(ctx: ExtensionContext) {
       projects.extension,
       createGatesExtension(),
       createOwnershipExtension(),
-      ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, CHAIN_PREFIX, PEER_PREFIX, REPORT_PREFIX] }) ?? [])
+      ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, CHAIN_PREFIX, PEER_PREFIX, REPORT_PREFIX, EARLIER_PREFIX, SUMMARY_PREFIX] }) ?? [])
     ] as Extension<ToolRegistration>[]);
     // The runtime that is kept keeps the tool its workers were given, and that tool learns the runtime.
     runtime.messaging ??= messaging;
