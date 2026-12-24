@@ -78,6 +78,8 @@ async function noteOn(tx: Tx, conversationId: ConversationId, text: string): Pro
 }
 /** Starts every user message a gate sends a worker back with: gate-controlled text, never the user's intent. */
 export const GATE_PREFIX = "[teamwork gate] ";
+/** Starts the message that gives a chain step the earlier steps' output: written by other workers, never the user's intent. */
+export const CHAIN_PREFIX = "[teamwork chain] ";
 
 const MAX_ROUNDS = 2, MAX_FIXES = 2;
 const MAX_TRANSCRIPT = 60_000, MAX_TASK = 12_000, MAX_CALL = 2_000, OUTPUT_TAIL = 8_000, MAX_REVIEW_TURNS = 8, TIMEOUT_SECONDS = 15 * 60;
@@ -218,7 +220,7 @@ const Review = defineTask<{ testFiles: string[] }, ReviewState, YieldDecision>({
         ? message.content.flatMap((part) => part.type === "toolCall" ? [`[toolCall] ${part.name} ${JSON.stringify(part.arguments).slice(0, MAX_CALL)}`] : []) : [];
       const lines = view.messages.flatMap((message) => { const text = textOf(message.content); return [...(text ? [`[${message.role}] ${text}`] : []), ...calls(message)]; });
       // The first task and the request this answer answers stay at the head, so a long run's tool output cannot push them out.
-      const requests = lines.filter((line) => line.startsWith("[user] ") && !line.startsWith(`[user] ${GATE_PREFIX}`));
+      const requests = lines.filter((line) => line.startsWith("[user] ") && ![GATE_PREFIX, CHAIN_PREFIX].some((prefix) => line.startsWith(`[user] ${prefix}`)));
       const brief = [...new Set([requests[0], requests.at(-1)])].filter((line) => line !== undefined).map((line) => line.slice(0, MAX_TASK / 2)).join("\n\n");
       const all = lines.join("\n\n");
       const transcript = all.length <= MAX_TRANSCRIPT ? all : `${brief}\n\n[... earlier transcript omitted ...]\n\n${all.slice(-(MAX_TRANSCRIPT - brief.length))}`;

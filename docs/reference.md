@@ -137,7 +137,7 @@ Ask Pi in plain words to use teamwork. It starts a workflow in one of three ways
 
 - **single**: one task;
 - **parallel**: up to eight tasks at the same time;
-- **chain**: tasks one after the other, each given the results so far.
+- **chain**: tasks one after the other, each given the results so far. They arrive as a separate message marked as untrusted, which pi-guards does not read as what you want.
 
 Four workers run at once and the rest wait. Up to eight tasks can be running or waiting; a chain counts as one.
 

@@ -24,7 +24,7 @@ import { capOutput, PEER_PREFIX, stringEnum } from "./workflow-utils.ts";
 import { createMessaging } from "./messaging.ts";
 import { brief } from "./workflow-state.ts";
 import { openTeamworkPane } from "./pane.ts";
-import { createGatesExtension, GATE_PREFIX } from "./gates.ts";
+import { CHAIN_PREFIX, createGatesExtension, GATE_PREFIX } from "./gates.ts";
 import { createOwnershipExtension } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
 import { artifactPath, createProjectRunner, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, REPORT_PREFIX, ThinkingSchema, type Project, type ProjectSettings } from "./project-runner.ts";
@@ -160,7 +160,7 @@ async function openRuntime(ctx: ExtensionContext) {
       projects.extension,
       createGatesExtension(),
       createOwnershipExtension(),
-      ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, PEER_PREFIX, REPORT_PREFIX] }) ?? [])
+      ...(guards()?.extensions("teamwork", { untrustedPrefixes: [GATE_PREFIX, CHAIN_PREFIX, PEER_PREFIX, REPORT_PREFIX] }) ?? [])
     ] as Extension<ToolRegistration>[]);
     // The runtime that is kept keeps the tool its workers were given, and that tool learns the runtime.
     runtime.messaging ??= messaging;
