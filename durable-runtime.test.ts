@@ -1055,6 +1055,41 @@ test("a reload that turned the extension off closes the workers after the grace;
   } finally { t.mock.timers.reset(); release(); closed(); await on.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("a quit inside the reload's grace closes the runtime and leaves no close armed for the session", async (t) => {
+  const { on, ctx, runtime, release } = await reloadSession();
+  const handoffs = (globalThis as any)[Symbol.for("pi-teamwork.handoffs")] as Map<string, unknown>, sid = ctx.sessionManager.getSessionId();
+  try {
+    await on.session_shutdown({ reason: "reload" }, ctx);
+    assert.equal(handoffs.has(sid), true);
+    release();
+    await on.session_shutdown({ reason: "quit" }, ctx);
+    assert.equal(handoffs.has(sid), false);
+    assert.equal(isOpen(ctx, "pi-teamwork", runtime), false);
+  } finally { release(); await closeDurableRuntime(ctx, "pi-teamwork"); }
+});
+
+test("a quit while the reload's close is in progress waits for it", async (t) => {
+  const { on, ctx, runtime, release, until } = await reloadSession();
+  let closed!: () => void, closes = 0, left = false;
+  const closing = new Promise<void>((resolve) => { closed = resolve; }), close = runtime.harness.close.bind(runtime.harness);
+  runtime.harness.close = async (context: any) => { closes++; await closing; await close(context); };
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await on.session_shutdown({ reason: "reload" }, ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await until(() => closes === 1);
+    const quit = on.session_shutdown({ reason: "quit" }, ctx).then(() => { left = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(left, false);
+    release();
+    closed();
+    await quit;
+    assert.equal(closes, 1);
+    assert.equal(holders(ctx), false);
+  } finally { t.mock.timers.reset(); release(); closed(); await closeDurableRuntime(ctx, "pi-teamwork"); }
+});
+
 test("a session left while its late instance waits for the old close is not opened again", async (t) => {
   const { tools, on, ctx, runtime, release, until } = await reloadSession();
   let closed!: () => void;

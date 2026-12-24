@@ -736,9 +736,11 @@ export default function (pi: ExtensionAPI) {
     else for (const key of [...sessionStates.keys()]) stopStatusOf(key, ctx?.hasUI ? ctx.ui : undefined);
     const s = sid ? sessionStates.get(sid) : undefined;
     const runtimeToFlush = s?.runtime;
+    if (sid) { clearTimeout(handoffs.get(sid)); handoffs.delete(sid); }
     if (event.reason !== "reload") {
       if (sid) forget(sid);
       if (runtimeToFlush) await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
+      if (sid) await closings.get(sid);
       await closeWorkerHost(ctx, "pi-teamwork");
       return;
     }
@@ -747,7 +749,6 @@ export default function (pi: ExtensionAPI) {
       // turned the extension off, and so is pi: usage since this flush stays stored for the next open to report.
       const dir = ctx.sessionManager.getSessionDir();
       const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
-      clearTimeout(handoffs.get(sid));
       const timer = setTimeout(() => {
         handoffs.delete(sid);
         forget(sid);
