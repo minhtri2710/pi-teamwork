@@ -2602,12 +2602,12 @@ test("teamwork_project_resume changes nothing when the user declines or dismisse
 
 test("teamwork_project_resume changes nothing when its call is aborted after the user confirmed, up to the commit", async () => {
   const controllers: AbortController[] = [];
-  // Aborted before the tool goes on, then while the resume checks the request file.
+  // Aborted before the tool goes on, then while the resume checks the request file, then (below) as its last write resolves.
   const session = await projectSession(async () => {
     const controller = controllers.at(-1);
     if (!controller) return undefined;
     if (controllers.length === 1) queueMicrotask(() => controller.abort());
-    else setImmediate(() => controller.abort());
+    else if (controllers.length === 2) setImmediate(() => controller.abort());
     return "Resume";
   });
   try {
@@ -2617,11 +2617,18 @@ test("teamwork_project_resume changes nothing when its call is aborted after the
     const runtime = await getDurableRuntime(session.ctx, "pi-teamwork");
     await runtime.harness.commit(async (tx) => { Object.assign((await tx.doc(Workflows)).projects![0], { status: "blocked", blocker: { reason: "r", needs: "n" }, model: { provider: "p", modelId: "m" }, notified: true }); }, BACKGROUND_CONTEXT);
     const before = structuredClone(await session.projects());
-    for (let call = 0; call < 2; call++) {
+    const create = runtime.harness.createConversation.bind(runtime.harness);
+    let appended = 0;
+    runtime.harness.createConversation = (options, context) => create({ ...options, init: (tx, id) => options.init!(new Proxy(tx, { get: (target: any, key) => {
+      if (key !== "appendEntry") return typeof target[key] === "function" ? target[key].bind(target) : target[key];
+      return async (...args: unknown[]) => { const entry = await target.appendEntry(...args); appended++; controllers.at(-1)!.abort(); return entry; };
+    } }), id) }, context);
+    for (let call = 0; call < 3; call++) {
       controllers.push(new AbortController());
       await assert.rejects(session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, controllers.at(-1)!.signal, undefined, session.ctx), { name: "AbortError" });
       assert.deepEqual(await session.projects(), before);
     }
+    assert.equal(appended, 1, "only the last call got as far as the commit's last write");
   } finally { await session.close(); }
 });
 
