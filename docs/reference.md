@@ -202,7 +202,7 @@ git branch -d <branch>
 
 Workers use the model and thinking level you have selected in Pi, unless a task or its role names others. A model that is unknown, or that you are not signed in to, is refused before anything starts.
 
-With [pi-utils](https://github.com/minhtri2710/pi-utils) you can list models by difficulty: easy, medium and hard. Then:
+With [pi-utils](https://github.com/minhtri2710/pi-utils) you can list models by difficulty, easy, medium and hard, in named presets. A level uses the active preset, and the same level of the next preset while all its models are out of quota or not signed in. Then:
 
 - a task, a role or a project's gate can ask for a level instead of a model;
 - a worker or orchestrator whose model hits a rate limit, a quota or an overload moves to another model of a level that lists it.

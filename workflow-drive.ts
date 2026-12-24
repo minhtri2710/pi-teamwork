@@ -44,7 +44,7 @@ async function runEntries(conversation: { entries: Conversation["entries"] }, fi
  */
 function switchTaskModel(runtime: DurableRuntime, task: Task, worker: string, reason: string, fellBack: (event: ModelFallback) => void) {
   const registry = (runtime as DrivableRuntime).modelRegistry, from = `${task.provider}/${task.modelId}`, attempted = [...new Set([...(task.attemptedModels ?? []), from])], levels = readLevels();
-  const next = registry && fallbackModel(levels, registry, { provider: task.provider, modelId: task.modelId }, attempted);
+  const next = registry && fallbackModel(levels, registry, { provider: task.provider, modelId: task.modelId }, attempted, reason);
   if (!next) {
     if (TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === from))) fellBack({ sessionId: runtime.sessionId, worker, from, reason, tried: attempted });
     return false;

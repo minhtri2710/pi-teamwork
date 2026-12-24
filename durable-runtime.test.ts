@@ -2626,3 +2626,48 @@ test("stop() awaits cancellation before committing status=stopped, deduplicates 
   await assert.rejects(runner.stop(runtime, "p1"), /is stopped/);
   await closeDurableRuntime(ctx, "pi-teamwork-test");
 });
+
+test("with the active preset's hard models out of quota a teamwork task goes on on the next preset's, and a pick after their reset returns to the active preset", async (t) => {
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const { parsePresets, presetLevels } = await import("@minhtri2710/pi-durable-shared/levels");
+  const { clearModelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
+  const presets = parsePresets([
+    { name: "gpt", levels: { hard: [{ model: "openai/gpt-5" }, { model: "openai/gpt-5-codex" }] } },
+    { name: "claude", levels: { hard: [{ model: "anthropic/claude-opus-4" }] } },
+  ], "gpt", "pi-utils.json");
+  const fauxes: Record<string, ReturnType<typeof fauxProvider>> = {
+    openai: fauxProvider({ provider: "openai", models: [{ id: "gpt-5" }, { id: "gpt-5-codex" }] }),
+    anthropic: fauxProvider({ provider: "anthropic", models: [{ id: "claude-opus-4" }] }),
+  };
+  const used: string[] = [];
+  const quota = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota. Resets in 2h" });
+  const registry = {
+    getAll: () => Object.values(fauxes).flatMap((faux) => faux.models), find: (provider: string, id: string) => fauxes[provider]?.getModel(id), getProvider: () => undefined,
+    hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }),
+    stream: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.stream(model, context, options),
+    streamSimple: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.streamSimple(model, context, options),
+  };
+  clearModelCooldowns();
+  for (const [provider, faux] of Object.entries(fauxes)) faux.setResponses(Array.from({ length: 8 }, () => (context: any, options: any, _state: unknown, model: { id: string }) => {
+    used.push(`${provider}/${model.id}`);
+    return provider === "openai" ? quota() : fauxAssistantMessage("done");
+  }) as never);
+  const unregister = registerLevelsProvider(() => presetLevels(presets));
+  const { default: teamwork } = await import("./index.ts"); const { Workflows } = await import("./workflow-doc.ts");
+  const tools: Record<string, any> = {};
+  teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}), sendMessage: () => {} } as any);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry, model: { provider: "anthropic", id: "claude-opus-4" }, thinkingLevel: "off" };
+  t.after(async () => { unregister(); clearModelCooldowns(); await closeDurableRuntime(ctx, "pi-teamwork"); });
+  const delegate = () => tools.teamwork_workflow.execute("id", { mode: "single", worktree: false, tasks: [{ role: "explorer", task: "a", level: "hard" }] }, AbortSignal.abort(), undefined, ctx);
+  await assert.rejects(delegate(), /continues in the background/);
+  const runtime = await getDurableRuntime(ctx, "pi-teamwork");
+  const workflows = async () => (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))!.workflows;
+  for (let i = 0; i < 500 && (await workflows())[0]!.status === "running"; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const [first] = await workflows();
+  assert.deepEqual([first!.status, first!.tasks[0]!.modelId], ["done", "claude-opus-4"]);
+  assert.deepEqual(used, ["openai/gpt-5", "openai/gpt-5-codex", "anthropic/claude-opus-4"]);
+    const now = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => now() + 3 * 3_600_000);
+  await assert.rejects(delegate(), /continues in the background/);
+  assert.equal((await workflows()).at(-1)!.tasks[0]!.modelId, "gpt-5");
+});

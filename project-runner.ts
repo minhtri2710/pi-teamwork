@@ -782,7 +782,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name) as Project | undefined;
     if (project?.status !== "running" || project.orchestrator?.conversationId !== conversationId || !project.model) return;
     const failed = `${project.model.provider}/${project.model.modelId}`, attempted = [...new Set([...(project.attemptedModels ?? []), failed])];
-    const registry = (runtime as typeof ref.value)?.modelRegistry, levels = readLevels(), next = registry && fallbackModel(levels, registry, project.model, attempted);
+    const registry = (runtime as typeof ref.value)?.modelRegistry, levels = readLevels(), next = registry && fallbackModel(levels, registry, project.model, attempted, why);
     const fallback = { sessionId: runtime.sessionId, worker: `teamwork project ${name} (orchestrator)`, from: failed, reason: why };
     if (!next) {
       const blocked = await halt(runtime, name, (current) => {
