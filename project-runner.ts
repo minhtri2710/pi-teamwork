@@ -1187,8 +1187,9 @@ export function createProjectRunner(deps: RunnerDeps) {
      * milestone gets MAX_GATE_ROUNDS more gate rounds. `env` holds the session's model, thinking level and worker
      * settings: with a model they replace the project's, so a resume can move off a model that fails.
      */
-    async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings } = {}) {
+    async resume(runtime: DurableRuntime, name: string, note?: string, env: { model?: { provider: string; modelId: string }; thinking?: ModelThinkingLevel; settings?: ProjectSettings } = {}, signal?: AbortSignal) {
       const check = (state: Readonly<WorkflowsState> | undefined) => {
+        signal?.throwIfAborted();
         if (isStopping(runtime, name)) throw new Error(`Teamwork project ${name} is stopping; resume it once it stops`);
         const project = resumable(state, name);
         if (!env.model && !project.model) throw new Error(`Teamwork project ${name} has no model: select a Pi model and resume it again`);

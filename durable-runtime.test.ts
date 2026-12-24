@@ -2600,6 +2600,31 @@ test("teamwork_project_resume changes nothing when the user declines or dismisse
   } finally { await session.close(); }
 });
 
+test("teamwork_project_resume changes nothing when its call is aborted after the user confirmed, up to the commit", async () => {
+  const controllers: AbortController[] = [];
+  // Aborted before the tool goes on, then while the resume checks the request file.
+  const session = await projectSession(async () => {
+    const controller = controllers.at(-1);
+    if (!controller) return undefined;
+    if (controllers.length === 1) queueMicrotask(() => controller.abort());
+    else setImmediate(() => controller.abort());
+    return "Resume";
+  });
+  try {
+    await session.propose();
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    const { Workflows } = await import("./workflow-doc.ts");
+    const runtime = await getDurableRuntime(session.ctx, "pi-teamwork");
+    await runtime.harness.commit(async (tx) => { Object.assign((await tx.doc(Workflows)).projects![0], { status: "blocked", blocker: { reason: "r", needs: "n" }, model: { provider: "p", modelId: "m" }, notified: true }); }, BACKGROUND_CONTEXT);
+    const before = structuredClone(await session.projects());
+    for (let call = 0; call < 2; call++) {
+      controllers.push(new AbortController());
+      await assert.rejects(session.tools.teamwork_project_resume.execute("id", { name: "sum-cli" }, controllers.at(-1)!.signal, undefined, session.ctx), { name: "AbortError" });
+      assert.deepEqual(await session.projects(), before);
+    }
+  } finally { await session.close(); }
+});
+
 test("a gate task whose worker model hits 429 model_cooldown retries on the next model of its level: the round is not lost and the project ends done", async () => {
   await withFauxLevels(async () => {
     const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");

@@ -585,9 +585,9 @@ export default function (pi: ExtensionAPI) {
     },
   });
   /** Resumes project `name` on the session's selected model, thinking level and worker settings. */
-  const resumeProject = async (runtime: DrivableRuntime, ctx: ExtensionContext, name: string, note?: string) => {
+  const resumeProject = async (runtime: DrivableRuntime, ctx: ExtensionContext, name: string, note?: string, signal?: AbortSignal) => {
     const model = ctx.model && { provider: ctx.model.provider, modelId: ctx.model.id };
-    return { ...await runtime.projects!.resume(runtime, name, note, { model, thinking: ctx.thinkingLevel, settings: workerSettings(pi) }), model };
+    return { ...await runtime.projects!.resume(runtime, name, note, { model, thinking: ctx.thinkingLevel, settings: workerSettings(pi) }, signal), model };
   };
   pi.registerTool({ ...TOOL_EXPOSURE,
     name: "teamwork_project_resume",
@@ -613,7 +613,7 @@ export default function (pi: ExtensionAPI) {
       const note = plain(params.note ?? "").trim();
       const choice = await ctx.ui.select(`Resume teamwork project ${params.name} (${status})?\n\n${note ? `Its orchestrator is told this is your decision and follows it:\n\n${note}` : "Its orchestrator gets no note from you."}`, ["Resume", "Do not resume"], { signal, blockedKind: "permission" });
       if (choice !== "Resume") throw new Error(`The user did not confirm resuming project ${params.name}; it stays ${status}. Ask them in chat what they want before calling this again.`);
-      const { from, progress, model } = await resumeProject(runtime, ctx, params.name, note);
+      const { from, progress, model } = await resumeProject(runtime, ctx, params.name, note, signal);
       const structured = { name: params.name, from, progress };
       return {
         content: [
