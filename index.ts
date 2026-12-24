@@ -333,34 +333,37 @@ export default function (pi: ExtensionAPI) {
       // tournament round, each milestone a fresh orchestrator takes over from, then its end, which covers the last milestone.
       projects: for (const project of state?.projects ?? []) {
         const progress = artifactPath(project, "progress.md"), total = project.milestones?.length ?? 0;
-        for (const milestone of project.milestones ?? []) for (const event of milestoneEvents(project, milestone)) {
-          const sent = send(project.anchor, { customType: "pi-teamwork-project", content: plain(event.text), display: true }, false);
-          if (sent === "later") return;
-          if (sent === "held") continue projects;
-          await runtime.harness.commit(async (tx) => {
-            const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id);
-            const stored = [...current?.gates ?? [], ...(current?.tournaments ?? []).flatMap((item) => item.rounds)].find((item) => item.workflow === event.round.workflow);
-            if (stored) stored.notified = true;
-          }, BACKGROUND_CONTEXT);
-        }
-        for (const milestone of project.milestones?.slice(0, -1).filter((item) => item.status === "done" && !item.notified) ?? []) {
-          const sent = send(
-            project.anchor,
-            {
-              customType: "pi-teamwork-project",
-              content: plain(
-                `Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}) is done, ${project.milestones!.indexOf(milestone) + 1}/${total}. See ${progress}.`
-              ), display: true
-            },
-            false);
-          if (sent === "later") return;
-          if (sent === "held") continue projects;
-          await runtime.harness.commit(async (tx) => {
-            const current = (await tx.doc(Workflows)).projects
-              ?.find((item) => item.name === project.name)
-              ?.milestones?.find((item) => item.id === milestone.id);
-            if (current) current.notified = true;
-          }, BACKGROUND_CONTEXT);
+        // Milestone by milestone, as held reports of several arrive together.
+        for (const [index, milestone] of (project.milestones ?? []).entries()) {
+          for (const event of milestoneEvents(project, milestone)) {
+            const sent = send(project.anchor, { customType: "pi-teamwork-project", content: plain(event.text), display: true }, false);
+            if (sent === "later") return;
+            if (sent === "held") continue projects;
+            await runtime.harness.commit(async (tx) => {
+              const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name)?.milestones?.find((item) => item.id === milestone.id);
+              const stored = [...current?.gates ?? [], ...(current?.tournaments ?? []).flatMap((item) => item.rounds)].find((item) => item.workflow === event.round.workflow);
+              if (stored) stored.notified = true;
+            }, BACKGROUND_CONTEXT);
+          }
+          if (milestone.status === "done" && !milestone.notified && index < total - 1) {
+            const sent = send(
+              project.anchor,
+              {
+                customType: "pi-teamwork-project",
+                content: plain(
+                  `Teamwork project ${project.name}: milestone ${milestone.id} (${milestone.title}) is done, ${index + 1}/${total}. See ${progress}.`
+                ), display: true
+              },
+              false);
+            if (sent === "later") return;
+            if (sent === "held") continue projects;
+            await runtime.harness.commit(async (tx) => {
+              const current = (await tx.doc(Workflows)).projects
+                ?.find((item) => item.name === project.name)
+                ?.milestones?.find((item) => item.id === milestone.id);
+              if (current) current.notified = true;
+            }, BACKGROUND_CONTEXT);
+          }
         }
         if (!unreported(project as Project)) continue;
         const blocked = project.status === "blocked";

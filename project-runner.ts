@@ -1218,12 +1218,13 @@ export function createProjectRunner(deps: RunnerDeps) {
       ].join("\n\n");
       await openOrchestrator(runtime, { ...project, ...settings }, (state, current) => {
         check(state);
+        // An end the session was told of covers its last gate round, which more rounds would make news again; what is still held stays unsent.
+        if (from === "failed" && current.notified) for (const round of current.milestones?.flatMap((item) => item.gates ?? []) ?? []) round.notified = true;
         Object.assign(current, settings, { status: "running", notified: false }, env.anchor !== undefined ? { anchor: env.anchor } : {});
         delete current.endedAt; delete current.error; delete current.blocker; delete current.attemptedModels; delete current.archived;
         const milestone = current.milestones?.find((item) => item.id === current.current);
         if (milestone) milestone.maxRounds = nextRound(milestone) - 1 + MAX_GATE_ROUNDS;
-        // The earlier run's end told its rounds; its reports and verdicts not yet delivered go unread and a judging round settles: they are not this orchestrator's.
-        for (const round of current.milestones?.flatMap((item) => item.gates ?? []) ?? []) round.notified = true;
+        // The earlier run's reports and verdicts not yet delivered go unread and a judging round settles: they are not this orchestrator's.
         for (const workflow of state.workflows.filter((item) => item.project === name && !item.notified)) {
           const judging = current.milestones?.flatMap((item) => item.tournaments ?? []).flatMap((item) => item.rounds).find((item) => item.workflow === workflow.id && item.status === "judging");
           if (judging) Object.assign(judging, settleRound(judging, workflow.tasks), { at: Date.now(), notified: true });

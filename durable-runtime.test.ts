@@ -2701,6 +2701,44 @@ test("a blocked project's question waits on its branch, reaches the user at once
   } finally { await session.close(); }
 });
 
+test("a project's held reports survive the user's resume and arrive once in the order they happened, and only its question is announced", async () => {
+  const leaves = { old: "a1", fresh: "b1" };
+  let leaf = leaves.old;
+  const statuses: (string | undefined)[] = [];
+  const session = await runnerSession(async () => await turn("nothing to do"), {}, {
+    getLeafId: () => leaf, getEntry: (id: string) => ({ id }), getBranch: (id = leaf) => [{ id, type: "message", message: { role: "user", content: "build it" } }],
+  });
+  const { Workflows } = await import("./workflow-doc.ts");
+  const edit = (change: (project: any) => void) => session.runtime.harness.commit(async (tx) => { change((await tx.doc(Workflows)).projects![0]); }, BACKGROUND_CONTEXT);
+  const failed = (workflow: string, at: number) => ({ round: 1, workflow, at, pass: false, verdicts: [{ role: "critic", verdict: "REVISE", reason: `finding ${workflow}` }] });
+  Object.assign(session.ctx, { hasUI: true, ui: { ...session.ctx.ui, setStatus: (_key: string, text?: string) => statuses.push(text) } });
+  try {
+    await session.commands.teamwork.handler("status", session.ctx);
+    leaf = leaves.fresh;
+    session.notes.length = 0;
+    await edit((project) => Object.assign(project, { status: "blocked", anchor: leaves.old, endedAt: 9, blocker: { reason: "no crates", needs: "a fetch" }, current: "M2", milestones: [
+      { ...PLAN[0], status: "done", endedAt: 3, gates: [failed("g1", 1)] },
+      { ...PLAN[1], status: "running", gates: [failed("g2", 5)] },
+    ] }));
+    await session.on.session_tree({}, session.ctx);
+    await session.until("the notice", async () => session.notes.length > 0);
+    assert.equal(session.notes.length, 1);
+    assert.match(session.notes[0], /no crates/);
+    assert.match(statuses.at(-1)!, /1 result on another branch/);
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+    assert.equal((await session.project()).status, "stopped");
+    assert.equal(session.sent.length, 0);
+    await edit((project) => { Object.assign(project, { status: "done", endedAt: 20, notified: undefined }); Object.assign(project.milestones[1], { status: "done", endedAt: 19 }); });
+    leaf = leaves.old;
+    await session.on.session_tree({}, session.ctx);
+    await session.until("the end", async () => (await session.project()).notified === true);
+    await session.on.agent_settled({}, session.ctx);
+    assert.deepEqual(session.sent.map((item) => /milestone M\d \(\w+\) (?:failed|is done)|sum-cli is \w+/.exec(item.message.content)![0]),
+      ["milestone M1 (Sum) failed", "milestone M1 (Sum) is done", "milestone M2 (Errors) failed", "sum-cli is done"]);
+  } finally { await session.close(); }
+});
+
 test("teamwork_project_resume changes nothing when its call is aborted after the user confirmed, up to the commit", async () => {
   const controllers: AbortController[] = [];
   // Aborted before the tool goes on, then while the resume checks the request file, then (below) as its last write resolves.

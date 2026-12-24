@@ -149,13 +149,13 @@ In a parallel workflow the workers can write to each other while they run. Gates
 
 Workers and projects keep running when you move to another branch, but what they report enters the conversation only on the branch they were started on, or on one that continues from that point. Until you go back, it waits, also after Pi is closed and reopened:
 
-- Pi tells you once when a result starts to wait, and the status bar counts the waiting results.
-- Go back with `/tree` and it arrives, which may start a turn.
+- Pi tells you when a workflow's result, a project's end or its question starts to wait, and the status bar counts these. Failed gate rounds and finished milestones wait without a notice; `/teamwork status` shows how far a project is.
+- Go back with `/tree` and what waited arrives, a project's reports in the order they happened. It may start a turn.
 - Or ask Pi to read a workflow's result where you are. The result still arrives on its own branch later.
 
-A project that needs your decision shows its question at once on any branch. Go back to answer it, or run `/teamwork resume <name> [note]` from where you are; its reports still go to the first branch. When Pi resumes a project after a decision in the chat, its reports move to that chat's branch.
+A project that needs your decision shows its question at once on any branch. Go back to answer it, or run `/teamwork resume <name> [note]` from where you are; its reports still go to the first branch, without the question you answered. When Pi resumes a project after a decision in the chat, its reports move to that chat's branch.
 
-If you make several branches after the launch, the first one you are on when the result is ready gets it.
+If you make several branches after the launch, the first one you are on when the result is ready gets it. If you use `/tree` at the very moment a result arrives, Pi may still start its turn on the branch you move to.
 
 ## Roles
 
