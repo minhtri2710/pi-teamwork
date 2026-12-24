@@ -2736,6 +2736,31 @@ test("a project's held reports survive the user's resume and arrive once in the 
     await session.on.agent_settled({}, session.ctx);
     assert.deepEqual(session.sent.map((item) => /milestone M\d \(\w+\) (?:failed|is done)|sum-cli is \w+/.exec(item.message.content)![0]),
       ["milestone M1 (Sum) failed", "milestone M1 (Sum) is done", "milestone M2 (Errors) failed", "sum-cli is done"]);
+    // A resume gives a failed project's milestone more rounds, so its last failed one no longer ended the project.
+    const failedOnM2 = (end: object, gates: object[]) => edit((project) => {
+      Object.assign(project, { status: "failed", error: "M2 failed its gates", current: "M2", notified: undefined, ...end });
+      Object.assign(project.milestones[1], { status: "running", maxRounds: 3, gates });
+    });
+    const resumeAndStop = async () => {
+      session.sent.length = 0;
+      await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+      await session.commands.teamwork.handler("stop sum-cli", session.ctx);
+      assert.equal((await session.project()).status, "stopped");
+    };
+    const findings = () => session.sent.flatMap((item) => /finding \w+/.exec(item.message.content) ?? []);
+    leaf = leaves.fresh;
+    await failedOnM2({ endedAt: 30 }, [1, 2, 3].map((round) => ({ ...failed(`held${round}`, 20 + round), round })));
+    await resumeAndStop();
+    assert.deepEqual(findings(), []);
+    leaf = leaves.old;
+    await session.on.session_tree({}, session.ctx);
+    await session.on.agent_settled({}, session.ctx);
+    await session.on.agent_settled({}, session.ctx);
+    assert.deepEqual(findings(), ["finding held1", "finding held2", "finding held3"], "a failure not told yet leaves its rounds to arrive, once");
+    await failedOnM2({ endedAt: 40, notified: true }, [1, 2, 3].map((round) => ({ ...failed(`told${round}`, 30 + round), round, ...(round < 3 ? { notified: true } : {}) })));
+    await resumeAndStop();
+    await session.on.agent_settled({}, session.ctx);
+    assert.deepEqual(findings(), [], "a failure told covers its last round");
   } finally { await session.close(); }
 });
 
