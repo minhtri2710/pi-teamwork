@@ -274,7 +274,7 @@ You ask in plain words; these are the tools Pi uses for you.
 - The latest 50 workflows are kept; older finished ones are dropped.
 - A report is cut at 2,000 lines or 50 KB.
 
-Projects belong to the Pi session they were started in. They are stored in a database next to the session file, readable only by your user. One Pi process at a time can use it. When you reopen a session, teamwork rebuilds plan.md and progress.md for approved and started projects before sending pending notices. If it cannot write them for a project, it names that project and goes on with the rest. It skips archived projects, and does not bring back the folder of a finished, failed or stopped project that you deleted. With `pi --no-session` nothing survives closing Pi, except the files in your folder.
+Projects belong to the Pi session they were started in. They are stored in a database next to the session file, readable only by your user. One Pi process at a time can use it. When you reopen a session, teamwork rebuilds plan.md and progress.md for approved and started projects before sending pending notices. If it cannot write them for a project, it names that project and goes on with the rest. It skips archived projects, and does not bring back the folder of a finished, failed or stopped project that you deleted. `/reload` does not interrupt running workers. If the reload turned pi-teamwork off, its workers are closed after a minute; their work stays stored and goes on when you turn it on again. With `pi --no-session` nothing survives closing Pi, except the files in your folder.
 
 ## Working on pi-teamwork
 

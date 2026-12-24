@@ -11,6 +11,8 @@ import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { plain, trackStatus } from "@minhtri2710/pi-durable-shared/status";
 import { entryText } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -134,8 +136,15 @@ const ResumeOutputSchema = Type.Object({ name: Type.String(), from: Type.String(
 const INSTANCE = Symbol.for("pi-teamwork.instance");
 const instance = { retired: false };
 const isCurrent = () => !instance.retired && (globalThis as Record<symbol, unknown>)[INSTANCE] === instance;
+/** Sessions a reload left open for the next instance, each with the timer that closes them when none takes over. */
+const handoffs = processState("pi-teamwork.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
+/** Sessions nobody took over after a reload, still closing: a runtime opened meanwhile waits, or that close would take it. */
+const closings = processState("pi-teamwork.closings", () => new Map<string, Promise<void>>());
 async function openRuntime(ctx: ExtensionContext) {
   const sid = ctx.sessionManager.getSessionId();
+  await closings.get(sid);
+  // The session may have ended while this waited: opened now, its runtime would keep the lock with nobody to close it.
+  if (ended.has(sid)) throw new Error("Durable teamwork runtime closed");
   const s = stateForSession(sid);
   const hadRuntime = s.runtime !== undefined;
   holdWorkers("pi-teamwork", ctx);
@@ -699,6 +708,8 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
+    clearTimeout(handoffs.get(sid));
+    handoffs.delete(sid);
     ended.delete(sid);
     const s = stateForSession(sid);
     s.sendingResults?.clear();
@@ -711,6 +722,12 @@ export default function (pi: ExtensionAPI) {
       if (ctx.hasUI) syncWidget(s, ctx.ui, ctx.mode);
     });
   });
+  /** Refuses the session's later opens and drops its state, before its runtime closes. */
+  const forget = (sid: string) => {
+    ended.add(sid);
+    sessionStates.delete(sid);
+    if (sessionStates.size === 0) guards()?.closed("teamwork");
+  };
   pi.on("session_shutdown", async (event, ctx) => {
     const sid = ctx?.sessionManager?.getSessionId?.();
     // A reload hands every session to the next instance; a quit of one session leaves this instance driving the others.
@@ -720,15 +737,26 @@ export default function (pi: ExtensionAPI) {
     const s = sid ? sessionStates.get(sid) : undefined;
     const runtimeToFlush = s?.runtime;
     if (event.reason !== "reload") {
-      if (sid) {
-        ended.add(sid);
-        sessionStates.delete(sid);
-      }
-      if (sessionStates.size === 0) guards()?.closed("teamwork");
+      if (sid) forget(sid);
       if (runtimeToFlush) await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
       await closeWorkerHost(ctx, "pi-teamwork");
-    } else if (runtimeToFlush) {
-      await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
+      return;
     }
+    if (sid) {
+      // Also without a runtime: one may still be opening. The old ctx is stale by the time the reload is known to have
+      // turned the extension off, and so is pi: usage since this flush stays stored for the next open to report.
+      const dir = ctx.sessionManager.getSessionDir();
+      const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
+      clearTimeout(handoffs.get(sid));
+      const timer = setTimeout(() => {
+        handoffs.delete(sid);
+        forget(sid);
+        // Closed, not cancelled: unfinished work stays stored and goes on when the session next starts with the extension.
+        closings.set(sid, closeWorkerHost(owner, "pi-teamwork").catch((error) => console.error("pi-teamwork: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
+      }, RELOAD_GRACE_MS);
+      timer.unref?.();
+      handoffs.set(sid, timer);
+    }
+    if (runtimeToFlush) await flushDurableUsage(runtimeToFlush, pi, "teamwork").catch(() => {});
   });
 }

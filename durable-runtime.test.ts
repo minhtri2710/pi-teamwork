@@ -5,7 +5,8 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { onModelFallback, registerLevelsProvider, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { mkdtempSync as mkAgentDir, rmSync as rmAgentDir } from "node:fs";
 import { tmpdir as agentTmp } from "node:os";
@@ -955,6 +956,99 @@ test("an async workflow started before a /reload delivers its result through the
     assert.equal(before.sent.length, 0);
     await after.on.session_shutdown({ reason: "quit" }, ctx);
   } finally { release(); await closeDurableRuntime(ctx, "pi-teamwork"); }
+});
+
+/** Runs a workflow of one worker that answers once `release` is called, or at the next request, and waits until it asked its model. With `dir` the session is stored there, as Pi's are. */
+async function reloadSession(dir?: string) {
+  const session = await fauxSession();
+  if (dir) session.ctx.sessionManager.getSessionDir = () => dir;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  session.faux.setResponses([async () => { await gate; return session.fauxAssistantMessage("first try"); }, session.fauxAssistantMessage("second try")] as any);
+  await session.tools.teamwork_workflow.execute("id", { mode: "single", async: true, tasks: [{ role: "explorer", task: "t" }] }, undefined, undefined, session.ctx);
+  const until = async (ready: () => unknown) => { const deadline = Date.now() + 5000; while (!(await ready())) { assert.ok(Date.now() < deadline, "timed out"); await new Promise((resolve) => setTimeout(resolve, 10)); } };
+  await until(() => session.faux.state.callCount === 1);
+  return { ...session, release, until, runtime: await getDurableRuntime(session.ctx, "pi-teamwork") };
+}
+
+test("a reload whose next instance starts in time leaves the running worker alone", async (t) => {
+  const { on, ctx, runtime, release, until, workflows, faux } = await reloadSession();
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await on.session_shutdown({ reason: "reload" }, ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS - 1);
+    assert.ok(isOpen(ctx, "pi-teamwork", runtime), "still open within the grace");
+    await on.session_start({ reason: "reload" }, ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    assert.ok(isOpen(ctx, "pi-teamwork", runtime));
+    release();
+    await until(async () => (await workflows()).workflows[0].status === "done");
+    assert.equal((await workflows()).workflows[0].tasks[0].output, "first try");
+    assert.equal(faux.state.callCount, 1, "the worker was not interrupted");
+  } finally { t.mock.timers.reset(); release(); await on.session_shutdown({ reason: "quit" }, ctx); }
+});
+
+test("a reload that turned the extension off closes the workers after the grace; a late start waits for that close and resumes them", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-reload-"));
+  const { on, ctx, runtime, release, until, workflows } = await reloadSession(dir);
+  let closed!: () => void;
+  const closing = new Promise<void>((resolve) => { closed = resolve; }), close = runtime.harness.close.bind(runtime.harness);
+  let closes = 0;
+  runtime.harness.close = async (context: any) => { closes++; await closing; await close(context); };
+  try {
+    // Pi invalidates the old ctx once the shutdown handlers are done.
+    let stale = false;
+    const retiring = { ...ctx, get sessionManager() { if (stale) throw new Error("stale ctx"); return ctx.sessionManager; } };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await on.session_shutdown({ reason: "reload" }, retiring);
+    stale = true;
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await until(() => closes === 1);
+    assert.equal(isOpen(ctx, "pi-teamwork", runtime), false);
+    const { default: teamwork } = await import("./index.ts");
+    const next: Record<string, Function> = {}, tools: Record<string, any> = {};
+    teamwork({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: (name: string, fn: Function) => { next[name] = fn; }, getSettings: () => ({}), sendMessage: () => {} } as any);
+    await next.session_start({ reason: "reload" }, ctx);
+    let opened = false;
+    const status = tools.teamwork_status.execute("id", {}, undefined, undefined, ctx).then(() => { opened = true; });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(opened, false, "the late instance waits for the close in progress");
+    release();
+    closed();
+    await status;
+    const reopened = await getDurableRuntime(ctx, "pi-teamwork");
+    assert.notEqual(reopened, runtime);
+    await until(async () => (await workflows()).workflows[0].status === "done");
+    assert.equal(closes, 1);
+  } finally { t.mock.timers.reset(); release(); closed(); await on.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a session left while its late instance waits for the old close is not opened again", async (t) => {
+  const { tools, on, ctx, runtime, release, until } = await reloadSession();
+  let closed!: () => void;
+  const closing = new Promise<void>((resolve) => { closed = resolve; }), close = runtime.harness.close.bind(runtime.harness);
+  let closes = 0;
+  runtime.harness.close = async (context: any) => { closes++; await closing; await close(context); };
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await on.session_shutdown({ reason: "reload" }, ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await until(() => closes === 1);
+    await on.session_start({ reason: "reload" }, ctx);
+    const refused = assert.rejects(tools.teamwork_define_role.execute("id", { name: "late", instructions: "i" }, undefined, undefined, ctx), /runtime closed/);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const left = on.session_shutdown({ reason: "quit" }, ctx);
+    release();
+    closed();
+    await left;
+    await refused;
+    assert.equal(await hasDurableRuntime(ctx, "pi-teamwork"), false);
+    assert.equal(holders(ctx), false);
+  } finally { t.mock.timers.reset(); release(); closed(); await closeDurableRuntime(ctx, "pi-teamwork"); }
 });
 
 const holders = (ctx: any) => [...((globalThis as any)[Symbol.for("pi-worker-mcp")]?.holders ?? [])].includes(`pi-teamwork:${ctx.sessionManager.getSessionId()}`);
