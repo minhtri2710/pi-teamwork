@@ -101,6 +101,8 @@ When a milestone passes, a fresh orchestrator takes the next one. It starts from
 
 Teamwork does not write these three files through a symbolic link, at the file or at a folder above it inside your folder. It names the link instead. Remove it, then try again; a project that failed on it goes on with `/teamwork resume`.
 
+Git itself writes through links in the `.git` folder, so teamwork looks for them first. With a link where a snapshot would go, it takes none: a later round of checks gets no diff, and the report of a workflow that did not finish names the link. With a link where a new branch or worktree would be recorded, the workflow does not start.
+
 ## How milestones are checked
 
 The gates run at the same time and do not see each other's answers.

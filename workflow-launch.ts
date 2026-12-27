@@ -2,7 +2,7 @@ import { getAgentDir, type AgentToolUpdateCallback } from "@earendil-works/pi-co
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { readLevels, resolveLevel } from "@minhtri2710/pi-durable-shared/levels";
@@ -14,7 +14,7 @@ import { type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runt
 import { builtInTools, capOutput, peerInstructions, peerNames, pickModel, worktreeTasks } from "./workflow-utils.ts";
 import { activeTaskSlots, prunable } from "./workflow-state.ts";
 import { normalizeOwned, ownershipConflicts, porcelainPaths } from "./ownership.ts";
-import { snapshotTree, MAX_TASKS, type GateTag, type Project } from "./project-runner.ts";
+import { gitFolder, refuseLinks, refuseRefLinks, refuseSnapshotLinks, snapshotTree, MAX_TASKS, type GateTag, type Project } from "./project-runner.ts";
 import { DEFAULT_ROLES, type DrivableRuntime, MAX_CONCURRENCY, MAX_WORKFLOWS, SCRATCH_ONLY, type Task, type WorkParams, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState, peered } from "./workflow-doc.ts";
 import { drive, run } from "./workflow-drive.ts";
 
@@ -71,7 +71,8 @@ export async function uncommittedWork(workflow: Readonly<Pick<Workflow, "cwd" | 
   const main = async () => {
     if (!workflow.baseline) {
       const dirty = (await dirtyPaths(workflow.cwd).catch(() => [])).length;
-      return dirty ? `${workflow.cwd}: ${files(dirty)} uncommitted (no launch snapshot, so changes made before the workflow may be among them)` : undefined;
+      const link = dirty ? await refuseSnapshotLinks(workflow.cwd, undefined, signal).then(() => "", (error: Error) => `: ${error.message}`) : "";
+      return dirty ? `${workflow.cwd}: ${files(dirty)} uncommitted (no launch snapshot${link}, so changes made before the workflow may be among them)` : undefined;
     }
     const now = await snapshotTree(workflow.cwd, undefined, signal);
     if ("error" in now) return `${workflow.cwd}: uncommitted changes not checked: ${now.error}`;
@@ -282,7 +283,11 @@ export async function prepareWorkflow(open: () => Promise<DrivableRuntime>, env:
   const id = crypto.randomUUID().slice(0, 8);
   const trees: Awaited<ReturnType<typeof createWorktree>>[] = [];
   try {
-    for (const index of worktreeTasks(params.mode, params.worktree, tasks)) {
+    const separate = worktreeTasks(params.mode, params.worktree, tasks);
+    // Outside a repository createWorktree says so.
+    const folder = separate.length ? await gitFolder(env.cwd).catch(() => undefined) : undefined;
+    if (folder) { refuseLinks(dirname(folder), join(folder, "worktrees")); refuseLinks(dirname(folder), join(folder, "config")); refuseRefLinks(folder, "refs/heads/teamwork"); }
+    for (const index of separate) {
       const tree = await createWorktree(env.cwd, "teamwork", `${id}-${index}`, " (pass worktree: false to share the directory)");
       trees.push(tree);
       tasks[index].cwd = tree.cwd;

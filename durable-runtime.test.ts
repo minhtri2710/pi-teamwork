@@ -3128,6 +3128,48 @@ test("the exclude file is the main repository's from a worktree, and the reposit
   } finally { await around.remove(); }
 });
 
+test("a snapshot writes no ref, log or object through a link in the git folder, and its error names the link", async () => {
+  const { mkdir, rename, rm, symlink, writeFile } = await import("node:fs/promises");
+  const { snapshotTree } = await import("./project-runner.ts");
+  const { uncommittedWork } = await import("./workflow-launch.ts");
+  const outside = await outsideFolder();
+  try {
+    for (const [at, to] of [["refs/teamwork", outside.dir], ["refs/teamwork/p", outside.dir], ["logs/refs/teamwork", outside.dir], ["logs/refs/teamwork/p/M1-r1", outside.file], ["objects", undefined], ["objects/45", outside.dir]] as const) {
+      const repo = await ownedRepo(), link = agentJoin(repo, ".git", at), moved = agentJoin(repo, ".git", "moved");
+      // The blob of "hi\n" is 45b983be…, so it would be written below objects/45.
+      await writeFile(agentJoin(repo, "new.txt"), "hi\n");
+      await mkdir(dirname(link), { recursive: true });
+      if (!to) await rename(link, moved);
+      await symlink(to ?? moved, link);
+      const taken = await snapshotTree(repo, "refs/teamwork/p/M1-r1");
+      await outside.same();
+      assert.ok("error" in taken && taken.error.startsWith(link + " is a symbolic link"), at + ": " + JSON.stringify(taken));
+      if (!to) assert.match((await uncommittedWork({ cwd: repo, tasks: [] })).join(), /1 file uncommitted \(no launch snapshot: .*objects is a symbolic link/);
+      await rm(repo, { recursive: true, force: true });
+    }
+  } finally { await outside.remove(); }
+});
+
+test("a workflow makes no worktree when its git files would go through a link, and names the link", async () => {
+  const { mkdir, rename, rm, symlink } = await import("node:fs/promises");
+  const outside = await outsideFolder();
+  try {
+    for (const at of ["refs/heads/teamwork", "logs/refs/heads/teamwork", "worktrees", "config"]) {
+      const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession(), repo = await ownedRepo(), link = agentJoin(repo, ".git", at);
+      faux.setResponses([fauxAssistantMessage("done")]);
+      await mkdir(dirname(link), { recursive: true });
+      if (at === "config") await rename(link, link + ".moved");
+      await symlink(at === "config" ? link + ".moved" : outside.dir, link);
+      const count = (await workflows())?.workflows.length ?? 0;
+      await assert.rejects(tools.teamwork_workflow.execute("id", { mode: "parallel", worktree: true, tasks: [{ role: "worker", task: "a" }, { role: "worker", task: "b" }] }, undefined, undefined, { ...ctx, cwd: repo }), (error: Error) => error.message.startsWith(link + " is a symbolic link"), at);
+      assert.equal((await workflows())?.workflows.length ?? 0, count);
+      await outside.same();
+      await closeDurableRuntime(ctx, "pi-teamwork");
+      await rm(repo, { recursive: true, force: true });
+    }
+  } finally { await outside.remove(); }
+});
+
 test("the pane shows an orchestrator's parked call on its project's row and in its detail, beside its worker's", async () => {
   const { paneSource } = await import("./workflow-view.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const session = await runnerSession(() => { throw new Error("no model request expected"); });

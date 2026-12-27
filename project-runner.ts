@@ -7,7 +7,7 @@ import { defineExtension, defineTool, type CompactionSettings, type Conversation
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -319,6 +319,17 @@ export function refuseLinks(cwd: string, path: string) {
 export async function gitFolder(cwd: string, signal?: AbortSignal) {
   return resolve(await realpath(cwd), (await git(["-C", cwd, "rev-parse", "--git-common-dir"], { signal })).stdout.trimEnd());
 }
+/** Refuses links on the way to `ref` and its log in the git folder `folder`: git writes both through a linked folder. */
+export function refuseRefLinks(folder: string, ref: string) {
+  for (const path of [ref, join("logs", ref), "reftable"]) refuseLinks(dirname(folder), join(folder, path));
+}
+/** Refuses links where a snapshot has git write: the object folders, and `ref` when given. */
+export async function refuseSnapshotLinks(cwd: string, ref?: string, signal?: AbortSignal) {
+  const folder = await gitFolder(cwd, signal), objects = join(folder, "objects");
+  refuseLinks(dirname(folder), objects);
+  for (const name of await readdir(objects)) refuseLinks(objects, join(objects, name));
+  if (ref) refuseRefLinks(folder, ref);
+}
 /** Writes one of the project's files whole; writeFileAtomic follows links, so they are refused first. */
 export function writeProjectFile(project: Pick<Project, "cwd">, path: string, text: string) {
   refuseLinks(project.cwd, path);
@@ -577,6 +588,7 @@ export const snapshotRef = (project: string, milestone: string, round: number) =
 export async function snapshotTree(cwd: string, ref?: string, signal?: AbortSignal): Promise<{ tree: string } | { error: string }> {
   const dir = await mkdtemp(join(tmpdir(), "teamwork-index-"));
   try {
+    await refuseSnapshotLinks(cwd, ref, signal);
     const index = join(dir, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
     const real = (await git(["-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", "index"], { signal })).stdout.trim();
     // The copy keeps the index's file stats, so only changed files are hashed again; a repository that never staged anything has none.
