@@ -198,7 +198,7 @@ A task can list the files and folders it owns (`owns`), up to 100. A folder ends
 
 Without `owns`, a task may edit anything, except `challenger` and `verifier`, which may edit only in their scratch folder.
 
-Every task has a scratch folder, `.teamwork/scratch/<workflow>-<number>/`, for notes and helper scripts.
+Every task has a scratch folder, `.teamwork/scratch/<workflow>-<number>/`, for notes and helper scripts. It is not made through a symbolic link: the task fails and names the link.
 
 ## Branches and folders
 

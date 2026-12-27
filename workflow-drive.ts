@@ -15,6 +15,7 @@ import { assistantText, chainContext, gateNotes } from "./workflow-utils.ts";
 import { cancelWorkflow, finishCancelling, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
 import { CHAIN_PREFIX, gateInit } from "./gates.ts";
 import { ownershipInit, ownershipNote } from "./ownership.ts";
+import { refuseLinks } from "./project-runner.ts";
 import { type DrivableRuntime, type Job, MAX_CONCURRENCY, type Task, type Workflow, Workflows, peered } from "./workflow-doc.ts";
 
 /** Drives workflows: starts their tasks within the concurrency limit, settles each worker's job, cancels. */
@@ -214,7 +215,7 @@ async function startTask(runtime: DurableRuntime, workflowId: string, taskIndex:
       ...(peered(workflow) && messaging ? { extraTools: [messaging.tool] } : {})
     });
     const cwd = task.cwd ?? workflow.cwd;
-    if (task.scratch) { await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
+    if (task.scratch) { refuseLinks(cwd, task.scratch); await mkdir(task.scratch, { recursive: true }); await excludeTeamwork(cwd); }
     await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent, init: async (tx, conversationId) => {
     await record(tx, conversationId, async () => {
       await gates?.(tx, conversationId);

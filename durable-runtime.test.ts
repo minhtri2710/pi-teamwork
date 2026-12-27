@@ -3048,6 +3048,25 @@ test("a project that ends while progress.md is a planted link still tells the se
   } finally { await session.close(); await outside.remove(); }
 });
 
+test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
+  const { rm, symlink, mkdir } = await import("node:fs/promises");
+  const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
+  try {
+    for (const [at, to] of [[".teamwork", outside.dir], [".teamwork", missing], [".teamwork/scratch", outside.dir], [".teamwork/scratch", missing]]) {
+      const { tools, faux, ctx, workflows, fauxAssistantMessage } = await fauxSession(), repo = await ownedRepo(), link = agentJoin(repo, at);
+      faux.setResponses([fauxAssistantMessage("done")]);
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(to, link);
+      const result = await tools.teamwork_workflow.execute("id", { mode: "single", tasks: [{ role: "worker", task: "a" }] }, undefined, undefined, { ...ctx, cwd: repo });
+      await outside.same();
+      const [task] = (await workflows()).workflows.find((item) => item.id === result.details.workflowId)!.tasks;
+      assert.deepEqual([task.status, task.error?.startsWith(link + " is a symbolic link")], ["failed", true], at + ": " + task.error);
+      await closeDurableRuntime(ctx, "pi-teamwork");
+      await rm(repo, { recursive: true, force: true });
+    }
+  } finally { await outside.remove(); }
+});
+
 test("the pane shows an orchestrator's parked call on its project's row and in its detail, beside its worker's", async () => {
   const { paneSource } = await import("./workflow-view.ts"); const { Workflows } = await import("./workflow-doc.ts");
   const session = await runnerSession(() => { throw new Error("no model request expected"); });
