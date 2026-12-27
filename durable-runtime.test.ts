@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { NO_WEAKENING } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -3065,6 +3065,67 @@ test("a workflow makes no scratch directory through a linked .teamwork and fails
       await rm(repo, { recursive: true, force: true });
     }
   } finally { await outside.remove(); }
+});
+
+test("the git exclude file is not written through a link, and a proposal that needs it stores nothing", async () => {
+  const { appendFile, mkdir, rename, rm, symlink } = await import("node:fs/promises");
+  const { excludeTeamwork } = await import("./workflow-drive.ts");
+  const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
+  try {
+    for (const [at, to] of [["info/exclude", outside.file], ["info/exclude", missing], ["info", outside.dir], ["info", missing]]) {
+      const repo = await ownedRepo(), link = agentJoin(repo, ".git", at);
+      await rm(link, { recursive: true, force: true });
+      await symlink(to, link);
+      await mkdir(agentJoin(repo, "sub"));
+      for (const cwd of [repo, agentJoin(repo, "sub")])
+        await assert.rejects(excludeTeamwork(cwd), (error: Error) => error.message.startsWith(link + " is a symbolic link"), at);
+      await outside.same();
+      await rm(repo, { recursive: true, force: true });
+    }
+    const repo = await ownedRepo(), moved = await outsideFolder(), git = agentJoin(moved.dir, "git");
+    await rename(agentJoin(repo, ".git"), git);
+    await symlink(git, agentJoin(repo, ".git"));
+    const exclude = agentJoin(git, "info", "exclude"), before = readFileSync(exclude, "utf8");
+    await assert.rejects(excludeTeamwork(repo), /\.git is a symbolic link/);
+    assert.equal(readFileSync(exclude, "utf8"), before);
+    await appendFile(exclude, ".teamwork/\n");
+    await excludeTeamwork(repo);
+    await Promise.all([rm(repo, { recursive: true, force: true }), moved.remove()]);
+
+    const session = await projectSession();
+    try {
+      const link = agentJoin(session.repo, ".git", "info", "exclude");
+      await rm(link, { force: true });
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(outside.file, link);
+      await assert.rejects(session.propose(), /exclude is a symbolic link/);
+      assert.deepEqual(await session.projects(), []);
+      await outside.same();
+    } finally { await session.close(); }
+  } finally { await outside.remove(); }
+});
+
+test("the exclude file is the main repository's from a worktree, and the repository's own from a session folder that is a link", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdir, readdir, rm, symlink, writeFile } = await import("node:fs/promises");
+  const { excludeTeamwork } = await import("./workflow-drive.ts");
+  const around = await outsideFolder(), tree = agentJoin(around.dir, "tree"), linked = agentJoin(around.dir, "linked"), sub = agentJoin(around.dir, "sub");
+  try {
+    for (const from of ["worktree", "link", "link to a folder in it"]) {
+      const repo = await ownedRepo(), exclude = agentJoin(repo, ".git", "info", "exclude");
+      await mkdir(agentJoin(repo, "folder"));
+      if (from === "worktree") execFileSync("git", ["-C", repo, "worktree", "add", "-q", tree]);
+      else await symlink(from === "link" ? repo : agentJoin(repo, "folder"), from === "link" ? linked : sub);
+      await writeFile(exclude, "mine");
+      const cwd = from === "worktree" ? tree : from === "link" ? linked : sub;
+      await excludeTeamwork(cwd);
+      await excludeTeamwork(cwd);
+      assert.equal(readFileSync(exclude, "utf8"), "mine\n.teamwork/\n", from);
+      await rm(cwd, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+      assert.deepEqual(await readdir(around.dir), ["kept.md"], from + ": nothing is made beside the link");
+    }
+  } finally { await around.remove(); }
 });
 
 test("the pane shows an orchestrator's parked call on its project's row and in its detail, beside its worker's", async () => {

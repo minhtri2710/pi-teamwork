@@ -4,7 +4,7 @@ import { type Conversation, type ConversationId, type Cursor, type EntryId, type
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { fallbackModel, isTransientModelError, readLevels, reportModelFallback, TASK_LEVELS, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -15,7 +15,7 @@ import { assistantText, chainContext, gateNotes } from "./workflow-utils.ts";
 import { cancelWorkflow, finishCancelling, nextPendingTask, settleWorkflowTask } from "./workflow-state.ts";
 import { CHAIN_PREFIX, gateInit } from "./gates.ts";
 import { ownershipInit, ownershipNote } from "./ownership.ts";
-import { refuseLinks } from "./project-runner.ts";
+import { gitFolder, refuseLinks } from "./project-runner.ts";
 import { type DrivableRuntime, type Job, MAX_CONCURRENCY, type Task, type Workflow, Workflows, peered } from "./workflow-doc.ts";
 
 /** Drives workflows: starts their tasks within the concurrency limit, settles each worker's job, cancels. */
@@ -316,10 +316,11 @@ export const run = (file: string, args: readonly string[], options?: { cwd?: str
   execFileAsync(file, args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, ...options });
 /** Hides .teamwork/ from git through the repository's own exclude file, never a tracked .gitignore; nothing outside a repository. */
 export async function excludeTeamwork(cwd: string, signal?: AbortSignal) {
-  const out = await run("git", ["-C", cwd, "rev-parse", "--git-path", "info/exclude"], { signal }).catch(() => undefined);
-  if (!out?.stdout.trim()) return;
-  const path = resolve(cwd, out.stdout.trim()), text = await readFile(path, "utf8").catch(() => "");
+  const folder = await gitFolder(cwd, signal).catch(() => undefined);
+  if (!folder) return;
+  const path = join(folder, "info", "exclude"), text = await readFile(path, "utf8").catch(() => "");
   if (text.split("\n").some((line) => line.trim() === ".teamwork/")) return;
+  refuseLinks(dirname(folder), path);
   await mkdir(dirname(path), { recursive: true });
   await appendFile(path, `${text && !text.endsWith("\n") ? "\n" : ""}.teamwork/\n`);
 }

@@ -7,9 +7,9 @@ import { defineExtension, defineTool, type CompactionSettings, type Conversation
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -312,8 +312,12 @@ export function refuseLinks(cwd: string, path: string) {
   let at = cwd;
   for (const part of relative(cwd, path).split(sep)) {
     at = join(at, part);
-    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${at} is a symbolic link, and teamwork does not write through links: remove it and try again`);
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${at} is a symbolic link, and teamwork does not write through links: remove it, or put the real file or folder in its place, and try again`);
   }
+}
+/** The git folder of the repository of `cwd`, the main one's for a linked worktree. Git answers from the real `cwd` and keeps a linked .git as it is, so refuseLinks sees that link. */
+export async function gitFolder(cwd: string, signal?: AbortSignal) {
+  return resolve(await realpath(cwd), (await git(["-C", cwd, "rev-parse", "--git-common-dir"], { signal })).stdout.trimEnd());
 }
 /** Writes one of the project's files whole; writeFileAtomic follows links, so they are refused first. */
 export function writeProjectFile(project: Pick<Project, "cwd">, path: string, text: string) {
