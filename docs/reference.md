@@ -99,7 +99,7 @@ When a milestone passes, a fresh orchestrator takes the next one. It starts from
 
 `.teamwork/` is kept out of git through the repository's own `info/exclude` file. Your `.gitignore` is not touched. When the line is still missing and that file, a folder above it or `.git` itself is a symbolic link, teamwork does not add it: the proposal or task fails and names the link.
 
-Teamwork does not write these three files through a symbolic link, at the file or at a folder above it inside your folder. It names the link instead. Remove it, then try again; a project that failed on it goes on with `/teamwork resume`.
+Teamwork does not write these three files through a symbolic link, at the file or at a folder above it inside your folder. It names the link instead, before it stores a plan or a submission or acts on a verdict that the project would go on from. Remove it, then try again; a project that failed on it goes on with `/teamwork resume`.
 
 Git itself writes through links in the `.git` folder, so teamwork looks for them first. With a link where a snapshot would go, it takes none: a later round of checks gets no diff, and the report of a workflow that did not finish names the link. With a link where a new branch or worktree would be recorded, the workflow does not start.
 

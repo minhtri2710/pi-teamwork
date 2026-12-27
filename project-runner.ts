@@ -335,6 +335,10 @@ export function writeProjectFile(project: Pick<Project, "cwd">, path: string, te
   refuseLinks(project.cwd, path);
   writeFileAtomic(path, text, 0o666);
 }
+/** Refuses a linked plan.md or progress.md: called before a change that is written to them is stored, so a refusal stores nothing. */
+function refuseArtifactLinks(project: Readonly<Project>) {
+  for (const file of ["plan.md", "progress.md"] as const) refuseLinks(project.cwd, artifactPath(project, file));
+}
 /** Writes the project's plan.md and progress.md from its stored state, each replaced whole: gates and orchestrators may read them at any moment. */
 export async function writeProjectArtifacts(project: Readonly<Project>) {
   writeProjectFile(project, artifactPath(project, "plan.md"), planMarkdown(project));
@@ -730,7 +734,7 @@ export function createProjectRunner(deps: RunnerDeps) {
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project, conversationId: number) => void, committed?: () => void, resumed?: string, earlier?: string, signal?: AbortSignal) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
     // Before the commit: files refused after it would leave the project running without its first input.
-    for (const file of ["plan.md", "progress.md"] as const) refuseLinks(project.cwd, artifactPath(project, file));
+    refuseArtifactLinks(project);
     const agent = await workerAgentOptions(runtime, {
       model: project.model,
       thinkingLevel: project.thinking ?? "medium",
@@ -903,6 +907,8 @@ export function createProjectRunner(deps: RunnerDeps) {
     try {
       if (!project || !round) throw new Error("not current");
       const milestones = project.milestones!, index = milestones.findIndex((item) => item.id === gate.milestone), next = milestones[index + 1], last = lastRound(milestones[index]);
+      // A verdict that ends the project is recorded and told even so.
+      if (round.pass ? !gate.success : round.round < last) refuseArtifactLinks(project);
       if (round.pass && !gate.success && next) {
         await openOrchestrator(runtime, project, (state) => {
           const { project, milestone } = record(state), upcoming = project.milestones![project.milestones!.indexOf(milestone) + 1];
@@ -1025,6 +1031,7 @@ export function createProjectRunner(deps: RunnerDeps) {
           if (project.milestones?.length) throw new Error(`Project ${project.name} already has its plan; work on ${project.current}`);
           const errors = validatePlan(project.brief, milestones);
           if (errors.length) throw new Error(`Invalid plan:\n${errors.join("\n")}`);
+          refuseArtifactLinks(project);
           project.milestones = milestones.map((milestone, index) => ({ id: milestone.id, title: milestone.title, goal: milestone.goal, requirements: [...milestone.requirements], status: index ? "pending" as const : "running" as const }));
           project.current = milestones[0].id;
           project.orchestrator!.milestone = milestones[0].id;
@@ -1087,6 +1094,7 @@ export function createProjectRunner(deps: RunnerDeps) {
           const project = callerProject(state, caller, "project_milestone"), milestone = currentMilestone(project, "project_milestone"), busy = running(state, project.name);
           if (isStopping(runtime, project.name)) throw new Error(`Teamwork project ${project.name} is stopping`);
           if (busy) throw new Error(`Workflow ${busy.id} of this project still runs; wait for its ${busy.gate ? "verdict" : "report"}`);
+          refuseArtifactLinks(project);
           return { project, milestone, round: nextRound(milestone) };
         };
         const { project, milestone, round } = submit((await snapshot(runtime))!), gates: readonly string[] = PATHS[project.brief.path].gates;

@@ -3048,6 +3048,95 @@ test("a project that ends while progress.md is a planted link still tells the se
   } finally { await session.close(); await outside.remove(); }
 });
 
+/** Puts a link to an outside file in progress.md's place; the returned function takes it away again. */
+async function linkProgress(session: Awaited<ReturnType<typeof runnerSession>>, to: string) {
+  const { rm, symlink } = await import("node:fs/promises");
+  const progress = artifactPath(await session.project(), "progress.md");
+  await rm(progress, { force: true });
+  await symlink(to, progress);
+  return () => rm(progress);
+}
+const ONE_MILESTONE = [{ ...PLAN[0], requirements: ["R1", "R2"] }];
+
+test("project_plan refused for a linked progress.md stores no plan, and the same call succeeds once the link is gone", async () => {
+  const outside = await outsideFolder();
+  let unlink: (() => Promise<void>) | undefined, refused = "", stored: unknown;
+  const session = await runnerSession(async (context: any) => {
+    const last = context.messages.at(-1);
+    if (last.role === "user" && !unlink) { unlink = await linkProgress(session, outside.file); return await turn("project_plan", { milestones: PLAN }); }
+    if (last.role === "toolResult" && last.toolName === "project_plan" && !refused) {
+      refused = lastText(context);
+      const project = await session.project();
+      stored = [project.milestones, project.current, project.orchestrator!.milestone];
+      await unlink!();
+      return await turn("project_plan", { milestones: PLAN });
+    }
+    return await turn("project_fail", { reason: lastText(context).includes("Wrote ") ? "planned" : lastText(context) });
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the project's end", async () => (await session.project()).status === "failed");
+    assert.match(refused, /progress\.md is a symbolic link/);
+    assert.deepEqual(stored, [undefined, undefined, undefined]);
+    const project = await session.project();
+    assert.deepEqual([project.error, project.milestones?.map((item) => item.id)], ["planned", ["M1", "M2"]]);
+    await outside.same();
+  } finally { await session.close(); await outside.remove(); }
+});
+
+test("project_milestone refused for a linked progress.md stores no submission and starts no gate, and the same call succeeds once the link is gone", async () => {
+  const outside = await outsideFolder(), submission = { summary: "sum.js sums", evidence: "node --test passed" };
+  let unlink: (() => Promise<void>) | undefined, refused = "", stored: unknown, accepted = "";
+  const session = await runnerSession(async (context: any) => {
+    if (!isOrchestrator(context)) return await turn(PASSING[gateOf(context)!]);
+    const last = context.messages.at(-1), text = lastText(context);
+    if (last.role === "user" && text.includes("no plan yet")) return await turn("project_plan", { milestones: PLAN });
+    if (last.role === "toolResult" && last.toolName === "project_plan") { unlink = await linkProgress(session, outside.file); return await turn("project_milestone", submission); }
+    if (last.role === "toolResult" && last.toolName === "project_milestone") {
+      refused = text;
+      const [milestone] = (await session.project()).milestones!;
+      stored = [milestone.summary, milestone.evidence, (await session.state()).workflows.length];
+      await unlink!();
+      return await turn("project_milestone", submission);
+    }
+    if (text.includes("Your milestone is M2")) { accepted = (await session.project()).milestones![0].status; return await turn("project_fail", { reason: "far enough" }); }
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the project's end", async () => (await session.project()).status === "failed");
+    assert.match(refused, /progress\.md is a symbolic link/);
+    assert.deepEqual(stored, [undefined, undefined, 0]);
+    assert.deepEqual([(await session.project()).error, accepted], ["far enough", "done"]);
+    await outside.same();
+  } finally { await session.close(); await outside.remove(); }
+});
+
+test("a verdict the project would go on from is not acted on while progress.md is a link: the project fails naming it, and nothing more starts", async () => {
+  for (const verdict of ["PASS", "FAIL"]) {
+    const outside = await outsideFolder();
+    let findings = 0, linked = false;
+    const session = await runnerSession(async (context: any) => {
+      const gate = gateOf(context), text = lastText(context);
+      if (!isOrchestrator(context)) {
+        if (!linked) { linked = true; await linkProgress(session, outside.file); }
+        return await turn(gate === "auditor" ? "Checked.\nVERDICT: " + verdict : PASSING[gate!]);
+      }
+      if (text.includes("no plan yet")) return await turn("project_plan", { milestones: ONE_MILESTONE });
+      if (context.messages.at(-1).toolName === "project_plan") return await turn("project_milestone", { summary: "done", evidence: "tests pass" });
+      if (text.includes("[teamwork gate]")) findings++;
+      return await turn("nothing to do");
+    });
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      await session.until("the end's report", async () => session.sent.some((item) => /sum-cli failed: .*progress\.md is a symbolic link/.test(item.message.content)));
+      const project = await session.project();
+      assert.deepEqual([project.status, project.milestones![0].gates, findings, (await session.state()).workflows.map((item) => item.gate?.success ?? false)], ["failed", undefined, 0, [false]], verdict);
+      await outside.same();
+    } finally { await session.close(); await outside.remove(); }
+  }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
