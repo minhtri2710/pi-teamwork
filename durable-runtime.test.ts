@@ -2978,6 +2978,76 @@ test("a project whose files cannot be written is named at session start, and hol
   } finally { await session.close(); }
 });
 
+/** A folder outside the project with one file, what a planted link points at; `same` fails once anything in it changed. */
+async function outsideFolder() {
+  const { mkdtemp, readdir, readFile, rm, writeFile } = await import("node:fs/promises");
+  const dir = await mkdtemp(agentJoin(agentTmp(), "teamwork-outside-")), file = agentJoin(dir, "kept.md");
+  await writeFile(file, "mine");
+  return { dir, file, same: async () => { assert.deepEqual(await readdir(dir), ["kept.md"]); assert.equal(await readFile(file, "utf8"), "mine"); }, remove: () => rm(dir, { recursive: true, force: true }) };
+}
+
+test("plan.md and progress.md are not written through a link, to a file, to nothing or of a folder above them", async () => {
+  const { mkdir, mkdtemp, rm, symlink } = await import("node:fs/promises");
+  const { writeProjectArtifacts } = await import("./project-runner.ts");
+  const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
+  try {
+    for (const [at, to] of [["plan.md", outside.file], ["plan.md", missing], ["progress.md", outside.file], ["progress.md", missing], ["..", outside.dir], ["../..", outside.dir], ["../..", missing]]) {
+      const cwd = await mkdtemp(agentJoin(agentTmp(), "teamwork-linked-")), project = storedProject("p", { cwd, requestPath: agentJoin(cwd, ".teamwork", "s", "p", "request.md"), milestones: [] }) as any;
+      const path = at.startsWith("..") ? agentJoin(cwd, ".teamwork", "s", "p", at) : artifactPath(project, at as "plan.md");
+      try {
+        await mkdir(dirname(path), { recursive: true });
+        await symlink(to, path);
+        await assert.rejects(writeProjectArtifacts(project), (error: Error) => error.message.includes(`${path} is a symbolic link`), `${at} -> ${to}`);
+        await outside.same();
+      } finally { await rm(cwd, { recursive: true, force: true }); }
+    }
+  } finally { await outside.remove(); }
+});
+
+test("a proposal and an approval refuse a linked request.md, plan.md or .teamwork folder and leave the project as it was", async () => {
+  const { mkdir, rm, symlink } = await import("node:fs/promises");
+  const outside = await outsideFolder();
+  try {
+    const folder = await projectSession();
+    try {
+      await symlink(outside.dir, agentJoin(folder.repo, ".teamwork"));
+      await assert.rejects(folder.propose(), /\.teamwork is a symbolic link/);
+      await outside.same();
+      assert.deepEqual(await folder.projects(), []);
+    } finally { await folder.close(); }
+    const session = await runnerSession(() => { throw new Error("no model request expected"); });
+    try {
+      const { requestPath } = await session.project(), plan = artifactPath({ requestPath }, "plan.md");
+      await symlink(agentJoin(outside.dir, "missing"), plan);
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      assert.match(session.notes.at(-1)!, /plan\.md is a symbolic link/);
+      assert.deepEqual([(await session.project()).status, (await session.project()).orchestrator], ["approved", undefined], "not running without its first input");
+      await rm(plan);
+      await rm(requestPath);
+      await symlink(agentJoin(outside.dir, "missing"), requestPath);
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      assert.match(session.notes.at(-1)!, /request\.md is a symbolic link/);
+      await outside.same();
+    } finally { await session.close(); }
+  } finally { await outside.remove(); }
+});
+
+test("a project that ends while progress.md is a planted link still tells the session", async () => {
+  const { rm, symlink } = await import("node:fs/promises");
+  const outside = await outsideFolder();
+  const session = await runnerSession(async () => {
+    const progress = artifactPath(await session.project(), "progress.md");
+    await rm(progress, { force: true });
+    await symlink(outside.file, progress);
+    return await turn("project_fail", { reason: "stuck" });
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the end's report", async () => session.sent.some((item) => item.message.content.includes("sum-cli failed: stuck")), 3000);
+    await outside.same();
+  } finally { await session.close(); await outside.remove(); }
+});
+
 test("a session start leaves an archived project's files alone and does not bring back an ended project's deleted folder", async () => {
   const { mkdir } = await import("node:fs/promises");
   const { Workflows } = await import("./workflow-doc.ts");

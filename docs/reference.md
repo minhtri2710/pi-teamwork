@@ -99,6 +99,8 @@ When a milestone passes, a fresh orchestrator takes the next one. It starts from
 
 `.teamwork/` is kept out of git through the repository's own `info/exclude` file. Your `.gitignore` is not touched.
 
+Teamwork does not write these three files through a symbolic link, at the file or at a folder above it inside your folder. It names the link instead. Remove it, then try again; a project that failed on it goes on with `/teamwork resume`.
+
 ## How milestones are checked
 
 The gates run at the same time and do not see each other's answers.

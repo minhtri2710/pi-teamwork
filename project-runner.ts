@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -307,17 +307,30 @@ export function planMarkdown(project: Readonly<Project>) {
   ].join("\n");
 }
 
+/** Refuses `path` when it, or a folder above it below `cwd`, is a symbolic link: a worker can plant one, and the host would write where it points. */
+export function refuseLinks(cwd: string, path: string) {
+  let at = cwd;
+  for (const part of relative(cwd, path).split(sep)) {
+    at = join(at, part);
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${at} is a symbolic link, and teamwork does not write through links: remove it and try again`);
+  }
+}
+/** Writes one of the project's files whole; writeFileAtomic follows links, so they are refused first. */
+export function writeProjectFile(project: Pick<Project, "cwd">, path: string, text: string) {
+  refuseLinks(project.cwd, path);
+  writeFileAtomic(path, text, 0o666);
+}
 /** Writes the project's plan.md and progress.md from its stored state, each replaced whole: gates and orchestrators may read them at any moment. */
 export async function writeProjectArtifacts(project: Readonly<Project>) {
-  writeFileAtomic(artifactPath(project, "plan.md"), planMarkdown(project), 0o666);
-  writeFileAtomic(artifactPath(project, "progress.md"), progressMarkdown(project), 0o666);
+  writeProjectFile(project, artifactPath(project, "plan.md"), planMarkdown(project));
+  writeProjectFile(project, artifactPath(project, "progress.md"), progressMarkdown(project));
 }
 
 /** An orchestrator starts only on the text the user approved, which the stored brief renders: a missing request.md is written again, an edited one is refused. */
 async function requireApprovedRequest(project: Readonly<Project>) {
   const approved = requestMarkdown(project.brief, project.mode);
   const found = await readFile(project.requestPath, "utf8").catch((error) => { if (error?.code === "ENOENT") return undefined; throw error; });
-  if (found === undefined) writeFileAtomic(project.requestPath, approved, 0o666);
+  if (found === undefined) writeProjectFile(project, project.requestPath, approved);
   else if (found !== approved) throw new Error(`Teamwork project ${project.name} did not start: ${project.requestPath} differs from the text you approved. Delete the file to go on with the approved text, or propose the changed\
  request under another name`);
 }
@@ -700,6 +713,8 @@ export function createProjectRunner(deps: RunnerDeps) {
    */
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project, conversationId: number) => void, committed?: () => void, resumed?: string, earlier?: string, signal?: AbortSignal) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
+    // Before the commit: files refused after it would leave the project running without its first input.
+    for (const file of ["plan.md", "progress.md"] as const) refuseLinks(project.cwd, artifactPath(project, file));
     const agent = await workerAgentOptions(runtime, {
       model: project.model,
       thinkingLevel: project.thinking ?? "medium",
@@ -840,8 +855,8 @@ export function createProjectRunner(deps: RunnerDeps) {
     }, BACKGROUND_CONTEXT);
     if (!ids) return false;
     if (ids.length) await deps.cancel(runtime, new Set(ids));
-    await writeArtifacts(runtime, name);
-    deps.notify(runtime);
+    // The session hears of the end also when its files cannot be written.
+    try { await writeArtifacts(runtime, name); } finally { deps.notify(runtime); }
     return true;
   }
   /**
