@@ -31,13 +31,13 @@ function readsOnly(program: string, args: string[]): boolean {
       && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
     case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/);
     case "sort": return !has(/^--(?:output|compress-program)(?:=|$)|^-[^-]*o/);
-    case "curl": return !has(/^--(?:out|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
+    case "curl": return !has(/^--(?:out|expand|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
       // A write-out format can write files with %output{}; one read from a file cannot be checked here.
       && !has(/%output\{|^(?:-[^-]*w|--wr[\w-]*=)@/) && !args.some((arg, i) => /^(?:-[^-]*w|--wr[\w-]*)$/.test(arg) && args[i + 1]?.startsWith("@"));
     case "npm": case "pnpm": case "yarn": case "bun":
       return !has(FIX) && (args[0] === "test" || (args[0] === "run" && /^(?:test(?::[\w:-]+)?|typecheck|lint)$/.test(args[1] ?? "")));
     case "make": return args.length === 1 && /^(?:test|check)$/.test(args[0]);
-    case "go": return args[0] === "test" && !has(/^--?(?:c|exec|o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
+    case "go": return args[0] === "test" && !has(/^--?(?:c|exec|toolexec|o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
     case "cargo": return args[0] === "test" || (args[0] === "fmt" && args.includes("--check"));
     case "tsc": return args.includes("--noEmit") && !has(/^(?:false|--?(?:build|b|incremental|i|composite|tsBuildInfoFile|generateTrace|generateCpuProfile))$/i);
     case "pytest": return !has(/^--(?:junit-?xml|log-file|cov-report|snapshot-update)(?:=|$)/);
