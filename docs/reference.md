@@ -97,7 +97,7 @@ When a milestone passes, a fresh orchestrator takes the next one. It starts from
 - `plan.md`: the milestones;
 - `progress.md`: what was delivered, the evidence and each round of checks.
 
-`.teamwork/` is kept out of git through the repository's own `info/exclude` file. Your `.gitignore` is not touched. When the line is still missing and that file, a folder above it or `.git` itself is a symbolic link, teamwork does not add it: the proposal or task fails and names the link.
+`.teamwork/` is kept out of git through the repository's own `info/exclude` file. Your `.gitignore` is not touched. When the line is still missing and that file, a folder above it or `.git` itself is a symbolic link, teamwork does not add it: the proposal or task fails and names the link. From a linked worktree a main `.git` that is a link is not noticed, since git gives the real folder there; links inside that folder still are.
 
 Teamwork does not write these three files through a symbolic link, at the file or at a folder above it inside your folder. It names the link instead, before it stores a plan or a submission or acts on a verdict that the project would go on from. Remove it, then try again; a project that failed on it goes on with `/teamwork resume`. A project that ends still reports it.
 
