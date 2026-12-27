@@ -720,11 +720,26 @@ export function createProjectRunner(deps: RunnerDeps) {
   /** The project's workflow that runs, or ended with its report or verdict not yet acted on: the orchestrator waits for it before it delegates again or submits its milestone. */
   const running = (state: Readonly<WorkflowsState>, name: string) => state.workflows.find((workflow) => workflow.project === name && (isActive(workflow) || !workflow.notified));
   // One write at a time, each from a snapshot taken in its turn: concurrent writes of one file could interleave, or leave an older state last.
-  let writing = Promise.resolve();
-  const writeArtifacts = (runtime: DurableRuntime, name: string) => writing = writing.catch(() => {}).then(async () => {
-    const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
-    if (!project) return;
+  let writing: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>) => { const next = writing.catch(() => {}).then(work); writing = next; return next; };
+  /** The end (endedAt) each project's files were last written with, so telling it later does not write them again. */
+  const written = new Map<string, number>();
+  const write = async (project: Readonly<Project>) => {
     await writeProjectArtifacts(project);
+    if (project.endedAt !== undefined) written.set(project.name, project.endedAt);
+  };
+  /**
+   * Whether the project's files stay as they are: nobody reads an archived project's, and an ended one's folder that is gone was
+   * deleted by the user. Throws for a link on the way: a dangling one is no deleted folder.
+   */
+  const leaveFiles = (project: Readonly<Project>, ended: boolean) => {
+    if (project.archived) return true;
+    refuseArtifactLinks(project);
+    return ended && !existsSync(dirname(project.requestPath));
+  };
+  const writeArtifacts = (runtime: DurableRuntime, name: string) => inTurn(async () => {
+    const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
+    if (project) await write(project);
   });
 
   /**
@@ -1162,14 +1177,24 @@ export function createProjectRunner(deps: RunnerDeps) {
     async repairArtifacts(runtime: DurableRuntime) {
       const failures: string[] = [];
       for (const project of (await snapshot(runtime))?.projects ?? []) {
-        // Nobody reads an archived project's files, and an ended one's folder that is gone was deleted by the user: it stays gone.
-        if (project.status === "draft" || project.archived || (ARCHIVABLE.includes(project.status) && !existsSync(dirname(project.requestPath)))) continue;
-        await writeArtifacts(runtime, project.name).catch((error) => { failures.push(`Teamwork project ${project.name}: plan.md and progress.md could not be updated: ${error instanceof Error ? error.message : String(error)}`); });
+        if (project.status === "draft") continue;
+        // A blocked project goes on, so its folder is made again.
+        try { if (!leaveFiles(project as Project, ARCHIVABLE.includes(project.status))) await writeArtifacts(runtime, project.name); } catch (error) { failures.push(`Teamwork project ${project.name}: plan.md and progress.md could not be updated: ${error instanceof Error ? error.message : String(error)}`); }
       }
       return failures;
     },
-    /** Writes plan.md and progress.md as stored now; why they cannot be written, or undefined. */
-    writeFailure: (runtime: DurableRuntime, name: string) => writeArtifacts(runtime, name).then(() => undefined, (error) => error instanceof Error ? error.message : String(error)),
+    /** What the message of a project's end says of its files. Writes them first when the end's own write failed or is still to come. */
+    filesNote: (runtime: DurableRuntime, name: string) => inTurn(async () => {
+      const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name) as Project | undefined;
+      if (!project) return "";
+      try {
+        // Also for files already written: one replaced by a link since is not to be opened.
+        refuseArtifactLinks(project);
+        if (written.get(name) !== project.endedAt && !leaveFiles(project, true)) await write(project);
+      } catch (error) { return `Its plan.md and progress.md could not be updated: ${error instanceof Error ? error.message : String(error)}.`; }
+      const progress = artifactPath(project, "progress.md");
+      return existsSync(progress) ? `See ${progress}.` : "Its progress.md is no longer there.";
+    }),
     /** After a session start: approved projects start, running ones get their first input or their watch back, and undelivered reports go in. */
     async recover(runtime: DurableRuntime) {
       for (const project of (await snapshot(runtime))?.projects ?? []) {

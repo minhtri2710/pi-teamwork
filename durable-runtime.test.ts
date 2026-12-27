@@ -3207,6 +3207,77 @@ test("the one message of a project's end says that its files could not be update
   }
 });
 
+test("an end told late writes only what its own write could not, and never brings back what the user deleted or writes for an archived project", async () => {
+  const { mkdir, readFile, rm, symlink, writeFile } = await import("node:fs/promises");
+  type Case = { name: string; tool?: "project_block"; linked?: boolean; act: (at: { repo: string; folder: string; progress: string; outside: string; archive: () => Promise<void> }) => Promise<unknown>; says: RegExp; gone?: (at: { repo: string; folder: string }) => string; file?: RegExp };
+  const missing = /Its progress\.md is no longer there\./, see = /See \S+progress\.md\./;
+  const cases: Case[] = [
+    { name: ".teamwork deleted", act: ({ repo }) => rm(agentJoin(repo, ".teamwork"), { recursive: true }), says: missing, gone: ({ repo }) => agentJoin(repo, ".teamwork") },
+    { name: "folder deleted", act: ({ folder }) => rm(folder, { recursive: true }), says: missing, gone: ({ folder }) => folder },
+    { name: "working folder deleted", act: ({ repo }) => rm(repo, { recursive: true }), says: missing, gone: ({ repo }) => repo },
+    { name: "archived, then deleted", act: async ({ folder, archive }) => { await archive(); await rm(folder, { recursive: true }); }, says: missing, gone: ({ folder }) => folder },
+    { name: "blocked, folder deleted", tool: "project_block", act: ({ folder }) => rm(folder, { recursive: true }), says: missing, gone: ({ folder }) => folder },
+    { name: "blocked, not written, folder deleted", tool: "project_block", linked: true, act: ({ folder }) => rm(folder, { recursive: true }), says: missing, gone: ({ folder }) => folder },
+    { name: "not written, link removed", linked: true, act: ({ progress }) => rm(progress), says: see, file: /stuck/ },
+    { name: "edited", act: ({ progress }) => writeFile(progress, "my notes"), says: see, file: /^my notes$/ },
+    { name: "linked afterwards", act: async ({ progress, outside }) => { await rm(progress); await symlink(agentJoin(outside, "kept.md"), progress); }, says: /could not be updated: \S+progress\.md is a symbolic link/ },
+    { name: ".teamwork a dangling link", act: async ({ repo, outside }) => { await rm(agentJoin(repo, ".teamwork"), { recursive: true }); await symlink(agentJoin(outside, "missing"), agentJoin(repo, ".teamwork")); }, says: /could not be updated: \S+\.teamwork is a symbolic link/ },
+  ];
+  for (const { name, tool = "project_fail", linked, act, says, gone, file } of cases) {
+    const outside = await outsideFolder();
+    let leaf = "a1", refused = false;
+    const session = await runnerSession(async (context: any) => {
+      if (context.messages.at(-1).role === "toolResult") { refused = true; return await turn("nothing to do"); }
+      leaf = "b1";
+      if (linked) await linkProgress(session, outside.file);
+      return await turn(tool, { reason: "stuck", ...(tool === "project_block" ? { needs: "a cache" } : {}) });
+    }, {}, { getLeafId: () => leaf, getEntry: (id: string) => ({ id }), getBranch: (id = leaf) => [{ id, type: "message", message: { role: "user", content: "build it" } }] });
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      const { requestPath } = await session.project(), folder = dirname(requestPath), progress = artifactPath({ requestPath }, "progress.md"), at = { repo: session.repo, folder, progress, outside: outside.dir };
+      // The end's own write is over: it is in the file, or the tool was told that it failed.
+      await session.until("the end's own write: " + name, async () => linked ? refused : (await readFile(progress, "utf8").catch(() => "")).includes("stuck"));
+      assert.equal(session.sent.length, 0, name + ": held");
+      await act({ ...at, archive: () => session.commands.teamwork.handler("archive sum-cli", session.ctx) });
+      leaf = "a1";
+      await session.on.session_tree({}, session.ctx);
+      await session.until("the end: " + name, async () => (await session.project()).notified === true);
+      await session.on.agent_settled({}, session.ctx);
+      assert.equal(session.sent.length, 1, name);
+      assert.match(session.sent[0].message.content, says, name);
+      if (says !== see) assert.doesNotMatch(session.sent[0].message.content, /See \S*progress\.md/, name);
+      if (gone) assert.equal(existsSync(gone(at)), false, name);
+      if (file) assert.match(await readFile(progress, "utf8"), file, name);
+      await outside.same();
+    } finally { await mkdir(session.repo, { recursive: true }); await session.close(); await outside.remove(); }
+  }
+});
+
+test("a session start with an end still to tell leaves a deleted folder gone and an archived project's files alone, and names a dangling link in the folder's place", async () => {
+  const { mkdir, symlink } = await import("node:fs/promises");
+  const { Workflows } = await import("./workflow-doc.ts");
+  const outside = await outsideFolder(), session = await runnerSession(() => { throw new Error("no model request expected"); });
+  try {
+    const draft = await session.project(), at = (name: string) => agentJoin(session.repo, ".teamwork", "fixture", name, "request.md");
+    await mkdir(dirname(at("archived")), { recursive: true });
+    await symlink(agentJoin(outside.dir, "missing"), dirname(at("linked")));
+    await session.runtime.harness.commit(async (tx) => {
+      (await tx.doc(Workflows)).projects = ["deleted", "archived", "linked"].map((name) => ({ ...draft, name, requestPath: at(name), status: "done", endedAt: 1, ...(name === "archived" ? { archived: true } : {}) })) as any;
+    }, BACKGROUND_CONTEXT);
+    session.on.session_start({ reason: "startup" }, session.ctx);
+    await session.until("every end", async () => session.sent.length >= 3);
+    await session.on.agent_settled({}, session.ctx);
+    const told = session.sent.map((item) => item.message.content as string);
+    assert.deepEqual(told.map((content) => /project (\w+) is done/.exec(content)?.[1]), ["deleted", "archived", "linked"]);
+    for (const content of told.slice(0, 2)) assert.match(content, /Its progress\.md is no longer there\./);
+    assert.match(told[2], /could not be updated: \S+linked is a symbolic link/);
+    assert.equal(existsSync(dirname(at("deleted"))), false);
+    assert.equal(existsSync(artifactPath({ requestPath: at("archived") }, "progress.md")), false);
+    assert.equal(session.notes.filter((note) => /could not be updated/.test(note)).length, 1, "the repair names the link too, and nothing else");
+    await outside.same();
+  } finally { await session.close(); await outside.remove(); }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
