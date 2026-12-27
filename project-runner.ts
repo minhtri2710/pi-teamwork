@@ -1168,6 +1168,8 @@ export function createProjectRunner(deps: RunnerDeps) {
       }
       return failures;
     },
+    /** Writes plan.md and progress.md as stored now; why they cannot be written, or undefined. */
+    writeFailure: (runtime: DurableRuntime, name: string) => writeArtifacts(runtime, name).then(() => undefined, (error) => error instanceof Error ? error.message : String(error)),
     /** After a session start: approved projects start, running ones get their first input or their watch back, and undelivered reports go in. */
     async recover(runtime: DurableRuntime) {
       for (const project of (await snapshot(runtime))?.projects ?? []) {

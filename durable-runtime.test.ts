@@ -3167,6 +3167,46 @@ test("a project that its last verdict ends, or that is stopped, says so while pr
   } finally { await stopped.close(); await outside.remove(); }
 });
 
+test("the one message of a project's end says that its files could not be updated and why: done, failed in the last round, failed and blocked", async () => {
+  const { mkdir, rm } = await import("node:fs/promises");
+  const linked = /Its plan\.md and progress\.md could not be updated: \S+progress\.md is a symbolic link/;
+  for (const [end, says, why] of [["done", "is done", linked], ["last round", "in round 3, the last of 3", linked], ["project_fail", "failed: stuck", linked], ["project_block", "is blocked and waits for you: stuck", linked], ["folder", "is done", /could not be updated: E[A-Z]+/]] as const) {
+    const outside = await outsideFolder();
+    let rounds = 0;
+    const spoil = async () => {
+      if (end !== "folder") return void await linkProgress(session, outside.file);
+      const progress = artifactPath(await session.project(), "progress.md");
+      await rm(progress, { force: true });
+      await mkdir(progress);
+    };
+    const session = await runnerSession(async (context: any) => {
+      const gate = gateOf(context), text = lastText(context), last = context.messages.at(-1);
+      if (!isOrchestrator(context)) {
+        if (!gate) return await turn("bash", { command: "sleep 20" });
+        if (gate === "success" || (end === "last round" && gate === "auditor" && ++rounds === 3)) await spoil();
+        return await turn(end === "last round" && gate === "auditor" ? "Checked.\nVERDICT: FAIL" : PASSING[gate]);
+      }
+      if (text.includes("no plan yet")) return await turn("project_plan", { milestones: ONE_MILESTONE });
+      const ends = end === "project_fail" || end === "project_block";
+      // A workflow still runs then: its cancel asks for a delivery before the files are written.
+      if (last.toolName === "project_plan" && ends) return await turn("project_delegate", { mode: "single", tasks: [{ role: "worker", task: "write sum.js" }] });
+      if (last.toolName === "project_delegate") { await spoil(); return await turn(end, { reason: "stuck", ...(end === "project_block" ? { needs: "a cache" } : {}) }); }
+      if (last.toolName === "project_plan" || text.includes("[teamwork gate]")) return await turn("project_milestone", { summary: "done", evidence: "tests pass" });
+      return await turn("nothing to do");
+    });
+    const told = () => session.sent.map((item) => item.message.content as string).filter((content) => content.includes(says));
+    try {
+      await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+      await session.until("the end's report: " + end, async () => told().length > 0);
+      await session.on.agent_settled({}, session.ctx);
+      assert.equal(told().length, 1, end);
+      assert.match(told()[0], why, end);
+      assert.doesNotMatch(told()[0], /See \S*progress\.md/, end + ": it does not send the user to the link");
+      await outside.same();
+    } finally { await session.close(); await outside.remove(); }
+  }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");

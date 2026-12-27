@@ -366,7 +366,12 @@ export default function (pi: ExtensionAPI) {
             }, BACKGROUND_CONTEXT);
           }
         }
-        if (!unreported(project as Project)) continue;
+        if (!unreported(project as Project) || !onBranch(manager, project.anchor ?? null)) continue;
+        // Written here, not only where the project ended: that commit can be delivered before its own write, and the notice links to these files.
+        const unwritten = await (runtime as DrivableRuntime).projects!.writeFailure(runtime, project.name);
+        const current = (await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT))?.projects?.find((item) => item.name === project.name);
+        // Resumed meanwhile: this end is no longer news.
+        if (!current || !unreported(current as Project) || current.endedAt !== project.endedAt) continue;
         const blocked = project.status === "blocked";
         const end =
           project.status === "done"
@@ -382,7 +387,7 @@ export default function (pi: ExtensionAPI) {
  yourself.`
           : "";
         // A blocked project waits on the user, so its notice starts a turn in which the model asks them; an end needs nothing of them.
-        const sent = send(project.anchor, { customType: "pi-teamwork-project", content: plain(`Teamwork project ${project.name} ${end}. See ${progress}.${ask}`), display: true }, blocked);
+        const sent = send(project.anchor, { customType: "pi-teamwork-project", content: plain(`Teamwork project ${project.name} ${end}. ${unwritten ? `Its plan.md and progress.md could not be updated: ${unwritten}` : `See ${progress}`}.${ask}`), display: true }, blocked);
         if (sent === "later") return;
         if (sent === "held") continue;
         await runtime.harness.commit(async (tx) => { const current = (await tx.doc(Workflows)).projects?.find((item) => item.name === project.name); if (current) current.notified = true; }, BACKGROUND_CONTEXT);
