@@ -3137,6 +3137,34 @@ test("a verdict the project would go on from is not acted on while progress.md i
   }
 });
 
+test("a project that its last verdict ends, or that is stopped, says so while progress.md is a link", async () => {
+  const outside = await outsideFolder();
+  const session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context), text = lastText(context);
+    if (!isOrchestrator(context)) { if (gate === "success") await linkProgress(session, outside.file); return await turn(PASSING[gate!]); }
+    if (text.includes("no plan yet")) return await turn("project_plan", { milestones: ONE_MILESTONE });
+    if (context.messages.at(-1).toolName === "project_plan") return await turn("project_milestone", { summary: "done", evidence: "tests pass" });
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the end's report", async () => session.sent.some((item) => item.message.content.includes("sum-cli is done")));
+    assert.equal((await session.project()).status, "done");
+    await outside.same();
+  } finally { await session.close(); }
+  let begun = false;
+  const stopped = await runnerSession(async () => { begun = true; return await turn("bash", { command: "sleep 20" }); });
+  try {
+    await stopped.commands.teamwork.handler("approve sum-cli", stopped.ctx);
+    await stopped.until("the orchestrator's turn", async () => begun);
+    await linkProgress(stopped, outside.file);
+    await stopped.commands.teamwork.handler("stop sum-cli", stopped.ctx);
+    assert.match(stopped.notes.at(-1)!, /sum-cli is stopped, but .*progress\.md is a symbolic link/);
+    assert.equal((await stopped.project()).status, "stopped");
+    await outside.same();
+  } finally { await stopped.close(); await outside.remove(); }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");

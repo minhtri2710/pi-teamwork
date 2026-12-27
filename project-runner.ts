@@ -938,7 +938,9 @@ export function createProjectRunner(deps: RunnerDeps) {
           project.endedAt = now;
         }, BACKGROUND_CONTEXT);
         acted = true;
-        await writeArtifacts(runtime, name);
+        // As halt does: the session hears of the end also when its files cannot be written.
+        try { await writeArtifacts(runtime, name); } finally { deps.notify(runtime); }
+        return;
       } else {
         const conversation = await runtime.harness.conversation(owner as ConversationId, BACKGROUND_CONTEXT);
         if (!conversation) throw new Error("The orchestrator's conversation is missing");
@@ -1216,7 +1218,7 @@ export function createProjectRunner(deps: RunnerDeps) {
           for (const workflow of state.workflows) if (workflow.project === name && !isActive(workflow)) workflow.notified = true;
           return artifactPath(target, "progress.md");
         }, BACKGROUND_CONTEXT);
-        await writeArtifacts(runtime, name);
+        await writeArtifacts(runtime, name).catch((error) => { throw new Error(`Teamwork project ${name} is stopped, but its files could not be updated: ${error instanceof Error ? error.message : String(error)}`); });
         return progress;
       })();
       map.set(name, run);
