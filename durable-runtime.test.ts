@@ -17,6 +17,8 @@ import { MODE_RULES } from "./project.ts";
 // Workers connect every server of the agent dir's mcp.json: the tests get an empty one, not the user's.
 const AGENT_DIR = mkAgentDir(agentJoin(agentTmp(), "agent-dir-"));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+// A commit starts git maintenance in the background, whose worktree prune would delete what a test linked into .git.
+Object.assign(process.env, { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "maintenance.auto", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "gc.auto", GIT_CONFIG_VALUE_1: "0" });
 process.once("exit", () => rmAgentDir(AGENT_DIR, { recursive: true, force: true }));
 // Workers make scratch directories under their cwd: a default session works in a temporary one, not in this repository.
 const WORK_DIR = mkAgentDir(agentJoin(agentTmp(), "teamwork-cwd-"));
