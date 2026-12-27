@@ -241,7 +241,7 @@ The list above the prompt appears while something runs, with at most seven lines
 | `✗` | Failed |
 | `–` | Stopped |
 
-The pane lists the latest ten projects, with their workflows under them, and the latest ten workflows. Anything older that still runs is listed too. The lower part shows the selected one: milestones, workers, each worker's model and its last tool call.
+The pane lists the latest ten projects, with their workflows under them, and the latest ten workflows. Anything older that still runs is listed too. The lower part shows the selected one: milestones, workers, each worker's model and its last tool call. A project's row also shows, and answers, the commands its orchestrator waits to run.
 
 | Key | What it does |
 | --- | --- |

@@ -3048,6 +3048,28 @@ test("a project that ends while progress.md is a planted link still tells the se
   } finally { await session.close(); await outside.remove(); }
 });
 
+test("the pane shows an orchestrator's parked call on its project's row and in its detail, beside its worker's", async () => {
+  const { paneSource } = await import("./workflow-view.ts"); const { Workflows } = await import("./workflow-doc.ts");
+  const session = await runnerSession(() => { throw new Error("no model request expected"); });
+  const key = Symbol.for("pi-guards.host"), store = globalThis as Record<symbol, unknown>, saved = store[key];
+  const call = (taskId: number, conversationId: number, command: string) => ({ taskId, conversationId, command, reason: "asks first" });
+  store[key] = { version: 1, extensions: () => [], opened: () => {}, closed: () => {}, pending: () => [call(7, 41, "git push"), call(5, 42, "npm publish"), call(9, 43, "ls")], subscribe: () => () => {}, decide: async () => "delivered", watch: () => () => {} };
+  try {
+    const edit = (change: (state: any) => void) => session.runtime.harness.commit(async (tx) => { change(await tx.doc(Workflows)); }, BACKGROUND_CONTEXT);
+    const source = paneSource(session.runtime as any), row = async () => (await source.load()).find((item) => item.id === "project:sum-cli")!;
+    await edit((state) => Object.assign(state.projects[0], { status: "running", orchestrator: { conversationId: 41 } }));
+    assert.deepEqual((await row()).parked, [{ taskId: 7, command: "git push" }]);
+    assert.ok((await source.detail("project:sum-cli")).some((line) => line.kind === "approval" && /teamwork:7 waits: git push \(asks first\)/.test(line.text)));
+    await edit((state) => {
+      state.workflows.push({ id: "w1", mode: "single", cwd: session.repo, project: "sum-cli", status: "running", tasks: [{ role: "worker", task: "t", instructions: "i", provider: "p", modelId: "m", tools: ["read"], status: "running", jobId: "j1" }] });
+      state.jobs.push({ id: "j1", workflowId: "w1", taskIndex: 0, conversationId: 42, status: "running" });
+    });
+    assert.deepEqual((await row()).parked, [{ taskId: 5, command: "npm publish" }, { taskId: 7, command: "git push" }]);
+    await edit((state) => { state.projects[0].status = "stopped"; state.workflows.length = 0; });
+    assert.deepEqual((await row()).parked, []);
+  } finally { store[key] = saved; await session.close(); }
+});
+
 test("a session start leaves an archived project's files alone and does not bring back an ended project's deleted folder", async () => {
   const { mkdir } = await import("node:fs/promises");
   const { Workflows } = await import("./workflow-doc.ts");

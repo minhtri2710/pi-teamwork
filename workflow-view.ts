@@ -157,6 +157,9 @@ export const statusView = (s: SessionUiState, ui: Ui, mode: Mode) => ({
     return { status: waitingStatus(waitingResults(state, s.sessionManager).length), lines: [] };
   },
 });
+const waitLine = (call: ParkedCall): DetailLine => ({ kind: "approval", text: `   teamwork:${call.taskId} waits: ${preview(call.command)} (${call.reason}) · answer it in its prompt` });
+/** The parked calls of a running project's orchestrator, which no workflow of it holds. */
+const orchestratorParked = (project: Readonly<Project>, parked: Map<number, readonly ParkedCall[]>) => project.status === "running" && project.orchestrator ? parked.get(project.orchestrator.conversationId) ?? [] : [];
 /** What a workflow's tasks are doing: status, time, a parked approval, the last tool call and when the worker last wrote. */
 export async function describeWorkflow(runtime: DurableRuntime, workflow: Readonly<Workflow>, state: Readonly<WorkflowsState>, parked: Map<number, readonly ParkedCall[]>): Promise<DetailLine[]> {
   const now = Date.now();
@@ -192,7 +195,7 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
     if (task.attemptedModels?.length) lines.push({ kind: "detail", text: `   on ${task.provider}/${task.modelId} after a temporary error on ${task.attemptedModels.join(", ")}` });
     // The command first, so a narrow pane cuts the commands' names rather than what waits.
     if (task.gateNote) lines.push({ kind: "warning", text: `   [gate warning: ${task.gateNote}]` });
-    for (const approval of approvals) lines.push({ kind: "approval", text: `   teamwork:${approval.taskId} waits: ${preview(approval.command)} (${approval.reason}) · answer it in its prompt` });
+    lines.push(...approvals.map(waitLine));
     if (!job || task.status !== "running") continue;
     const conversation = await runtime.harness.conversation(job.conversationId as ConversationId, BACKGROUND_CONTEXT);
     const recent = conversation ? (await conversation.entries({ order: "descending" }, 20, undefined, BACKGROUND_CONTEXT)).items : [];
@@ -281,9 +284,10 @@ export function paneSource(runtime: DrivableRuntime) {
         };
       };
       const rows = shown.map(row);
-      // Each project, then its own workflows indented under it; a running workflow's parked calls are answered on the project row too.
+      // Each project, then its own workflows indented under it; the parked calls of its orchestrator and its running workflow are answered on the project row.
       return [...projects.flatMap((project) => {
         const children = rows.filter((item) => item.project === project.name), running = currentWorkflow(project, state.workflows);
+        const own = orchestratorParked(project as Project, parked).map((call) => ({ taskId: call.taskId, command: call.command }));
         return [
           {
             id: PROJECT_ROW + project.name,
@@ -291,7 +295,7 @@ export function paneSource(runtime: DrivableRuntime) {
             mark: PROJECT_MARK[project.status],
             title: `${project.name}  ${projectProgress(project)}`,
             cwd: project.cwd,
-            parked: children.find((item) => item.id === running?.id)?.parked ?? []
+            parked: [...own, ...children.find((item) => item.id === running?.id)?.parked ?? []].sort((a, b) => a.taskId - b.taskId)
           },
           ...children
         ];
@@ -318,8 +322,11 @@ export function paneSource(runtime: DrivableRuntime) {
       if (id.startsWith(PROJECT_ROW)) {
         const project = state.projects?.find((item) => item.name === id.slice(PROJECT_ROW.length));
         if (!project) return [];
-        const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined;
-        return projectLines(project, state.workflows, Date.now(), workflow ? [{ kind: "section", text: "Current workflow" }, ...await describeWorkflow(runtime, workflow, state, parkedByConversation())] : []);
+        const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined, parked = parkedByConversation(), own = orchestratorParked(project as Project, parked);
+        return projectLines(project, state.workflows, Date.now(), [
+          ...(own.length ? [{ kind: "section" as const, text: "Orchestrator" }, ...own.map(waitLine)] : []),
+          ...(workflow ? [{ kind: "section" as const, text: "Current workflow" }, ...await describeWorkflow(runtime, workflow, state, parked)] : [])
+        ]);
       }
       const workflow = state.workflows.find((item) => item.id === id);
       return workflow ? await describeWorkflow(runtime, workflow, state, parkedByConversation()) : [];
