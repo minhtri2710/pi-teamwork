@@ -66,6 +66,13 @@ test("bashMayWrite and isTestFile tell file-writing commands and test files from
     'echo "$(sort -o out in)"', "cat a | unknown", "ls; unknown", "cat <(unknown)"]) assert.equal(bashMayWrite(command), true, command);
   for (const command of ["curl https://example.invalid", "sort a", "find . -name '*.ts'", 'echo "$(cat a | grep b)"', "cat <(cat a)", "echo 'curl -o x; > y' && ls"])
     assert.equal(bashMayWrite(command), false, command);
+  // An assignment can name the program that runs (PATH, GIT_EXTERNAL_DIFF), also for the commands after it; git -c and --config-env can too.
+  for (const command of ["PATH=./bin ls", "GIT_EXTERNAL_DIFF=./x git diff", "PATH=./bin; ls", "A=1 B=2 cat a", 'echo "$(PATH=./bin ls)"', "git -c diff.external=./x diff", "git -cdiff.external=./x diff", "git -c color.ui=never status",
+    "git --config-env=diff.external=X diff", "git --config-env diff.external=X diff", "gofmt --w main.go", "gofmt --w=true main.go", "go test -c", "go test -c ./pkg", "go test -exec ./x ./...", "go test --exec=./x ./...", "go test --o=x.test ./...",
+    "find . -fls out", "curl -w '%output{out}x' https://example.invalid", "curl -sw'%output{>>out}x' https://example.invalid", "curl --write-out='%output{out}x' https://example.invalid", "curl -w @format https://example.invalid", "curl --write-out=@format https://example.invalid",
+    "tsc --noEmit --incremental", "tsc --noEmit -i", "npx tsc --incremental --noEmit", "tsc --noEmit --tsBuildInfoFile x"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["echo PATH=x", "grep A=1 f", "git --no-pager -C repo diff", "git log -c", "gofmt -l .", "gofmt -d main.go", "go test -count=1 -run X ./...", "go test -v -cover ./...", "find . -ls",
+    "curl -w '%{http_code}' https://example.invalid", "curl -d @body https://example.invalid", "tsc --noEmit -p .", "npx tsc --noEmit --pretty"]) assert.equal(bashMayWrite(command), false, command);
   assert.equal(isTestFile("src/a.test.ts"), true);
   assert.equal(isTestFile("pkg/tests/a.py"), true);
   assert.equal(isTestFile("src/a.ts"), false);

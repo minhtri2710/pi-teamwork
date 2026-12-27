@@ -1,6 +1,7 @@
 const READERS = new Set(["true", "false", "echo", "printf", "pwd", "cd", "ls", "cat", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "stat", "diff", "test", "["]);
 const GIT_READERS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "describe"]);
-const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+// Not -c or --config-env: a setting such as diff.external names a program that git runs.
+const GIT_VALUES = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 const FIX = /^(?:--(?:fix|write|output-file|cache|cache-location)(?:=|$)|-w$)/;
 
 function readsOnly(program: string, args: string[]): boolean {
@@ -20,7 +21,7 @@ function readsOnly(program: string, args: string[]): boolean {
       while (args[i]?.startsWith("-")) {
         const arg = args[i];
         if (GIT_VALUES.has(arg)) i += 2;
-        else if (/^(?:-[Cc].+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)=.+|--no-pager|--no-optional-locks)$/.test(arg)) i++;
+        else if (/^(?:-C.+|--(?:git-dir|work-tree|namespace|super-prefix)=.+|--no-pager|--no-optional-locks)$/.test(arg)) i++;
         else return false;
       }
       return GIT_READERS.has(args[i]) && !has(/^--(?:output|ext-diff)(?:=|$)/);
@@ -28,19 +29,21 @@ function readsOnly(program: string, args: string[]): boolean {
     case "rg": return !has(/^--(?:pre|hostname-bin)(?:=|$)/);
     case "sed": return !has(/^--(?:in-place|expression|file)(?:=|$)|^-[^-]*[ief]/)
       && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
-    case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf)$/);
+    case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/);
     case "sort": return !has(/^--(?:output|compress-program)(?:=|$)|^-[^-]*o/);
-    case "curl": return !has(/^--(?:out|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/);
+    case "curl": return !has(/^--(?:out|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
+      // A write-out format can write files with %output{}; one read from a file cannot be checked here.
+      && !has(/%output\{|^(?:-[^-]*w|--wr[\w-]*=)@/) && !args.some((arg, i) => /^(?:-[^-]*w|--wr[\w-]*)$/.test(arg) && args[i + 1]?.startsWith("@"));
     case "npm": case "pnpm": case "yarn": case "bun":
       return !has(FIX) && (args[0] === "test" || (args[0] === "run" && /^(?:test(?::[\w:-]+)?|typecheck|lint)$/.test(args[1] ?? "")));
     case "make": return args.length === 1 && /^(?:test|check)$/.test(args[0]);
-    case "go": return args[0] === "test" && !has(/^-(?:o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
+    case "go": return args[0] === "test" && !has(/^--?(?:c|exec|o|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace)(?:=|$)/);
     case "cargo": return args[0] === "test" || (args[0] === "fmt" && args.includes("--check"));
-    case "tsc": return args.includes("--noEmit") && !has(/^(?:false|--(?:build|generateTrace|generateCpuProfile)|-b)$/);
+    case "tsc": return args.includes("--noEmit") && !has(/^(?:false|--?(?:build|b|incremental|i|composite|tsBuildInfoFile|generateTrace|generateCpuProfile))$/i);
     case "pytest": return !has(/^--(?:junit-?xml|log-file|cov-report|snapshot-update)(?:=|$)/);
     case "eslint": return !has(FIX) && !has(/^-o/);
     case "prettier": case "black": return args.includes("--check") && !has(FIX);
-    case "gofmt": return !has(/^-[^-]*w/);
+    case "gofmt": return !has(/^--?w(?:=|$)/);
     default: return false;
   }
 }
@@ -57,8 +60,8 @@ export function bashMayWrite(command: string): boolean {
     const flush = () => { if (word !== undefined) words.push(word); word = undefined; };
     const writes = () => {
       flush();
-      const at = words.findIndex((arg) => !/^\w+=/.test(arg));
-      const result = at >= 0 && !readsOnly(words[at], words.slice(at + 1));
+      // An assignment can name the program that runs (PATH, GIT_EXTERNAL_DIFF), also for the commands after it.
+      const result = words.length > 0 && (/^\w+=/.test(words[0]) || !readsOnly(words[0], words.slice(1)));
       words = [];
       return result;
     };
