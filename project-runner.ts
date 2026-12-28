@@ -737,6 +737,7 @@ export function createProjectRunner(deps: RunnerDeps) {
     refuseArtifactLinks(project);
     return ended && !existsSync(dirname(project.requestPath));
   };
+  /** Also called before a change is stored, as a trial: an error then refuses the change. */
   const writeArtifacts = (runtime: DurableRuntime, name: string) => inTurn(async () => {
     const project = (await snapshot(runtime))?.projects?.find((item) => item.name === name);
     if (project) await write(project);
@@ -748,8 +749,8 @@ export function createProjectRunner(deps: RunnerDeps) {
    */
   async function openOrchestrator(runtime: DurableRuntime, project: Readonly<Project>, change: (state: WorkflowsState, project: Project, conversationId: number) => void, committed?: () => void, resumed?: string, earlier?: string, signal?: AbortSignal) {
     if (!project.model) throw new Error(`Project ${project.name} has no model`);
-    // Before the commit: files refused after it would leave the project running without its first input.
-    refuseArtifactLinks(project);
+    // Before the commit: files that cannot be written after it would leave the project running without its first input.
+    await writeArtifacts(runtime, project.name);
     const agent = await workerAgentOptions(runtime, {
       model: project.model,
       thinkingLevel: project.thinking ?? "medium",
@@ -923,7 +924,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       if (!project || !round) throw new Error("not current");
       const milestones = project.milestones!, index = milestones.findIndex((item) => item.id === gate.milestone), next = milestones[index + 1], last = lastRound(milestones[index]);
       // A verdict that ends the project is recorded and told even so.
-      if (round.pass ? !gate.success : round.round < last) refuseArtifactLinks(project);
+      if (round.pass ? !gate.success : round.round < last) await writeArtifacts(runtime, name);
       if (round.pass && !gate.success && next) {
         await openOrchestrator(runtime, project, (state) => {
           const { project, milestone } = record(state), upcoming = project.milestones![project.milestones!.indexOf(milestone) + 1];
@@ -1042,6 +1043,7 @@ export function createProjectRunner(deps: RunnerDeps) {
       executionMode: "sequential",
       async execute(args, api) {
         const runtime = live(), milestones = (args as { milestones: Pick<Milestone, "id" | "title" | "goal" | "requirements">[] }).milestones;
+        await writeArtifacts(runtime, callerProject(await snapshot(runtime), api.conversationId, "project_plan").name);
         const project = await runtime.harness.commit(async (tx) => {
           const state = await tx.doc(Workflows), project = callerProject(state, api.conversationId, "project_plan"), spec = PATHS[project.brief.path];
           if (spec.plan !== "orchestrator") throw new Error(`The ${spec.label} path does not decompose its task: the runtime wrote its one milestone M1; work on it`);
@@ -1117,6 +1119,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         const { project, milestone, round } = submit((await snapshot(runtime))!), gates: readonly string[] = PATHS[project.brief.path].gates;
         const stray = Object.keys(choice.gateLevels ?? {}).filter((key) => key !== "success" && !gates.includes(key));
         if (stray.length) throw new Error(`gateLevels names ${stray.join(", ")}, not a gate of the ${PATHS[project.brief.path].label} path; its gates are ${gates.join(", ")}, and success is the Success Auditor`);
+        await writeArtifacts(runtime, project.name);
         const submitted = { ...milestone, summary, evidence }, taken = await snapshotTree(project.cwd, snapshotRef(projectKey(runtime.sessionId, project.name), milestone.id, round));
         await deps.delegate(runtime, project, caller, { mode: "parallel", tasks: gateTasks(project, submitted, round, taken, choice) }, (state) => {
           const current = submit(state);

@@ -3278,6 +3278,55 @@ test("a session start with an end still to tell leaves a deleted folder gone and
   } finally { await session.close(); await outside.remove(); }
 });
 
+test("a start, a plan, a submission, a verdict and a resume store nothing when progress.md cannot be written, and work once it can", async () => {
+  const { mkdir, rm } = await import("node:fs/promises");
+  // A folder where the file goes: nobody can replace it with a file, root included.
+  const spoil = async () => { const progress = artifactPath(await session.project(), "progress.md"); await rm(progress, { recursive: true, force: true }); await mkdir(progress); };
+  const mend = async () => rm(artifactPath(await session.project(), "progress.md"), { recursive: true });
+  const seen: Record<string, unknown> = {}, refused: string[] = [];
+  let planned = 0, submitted = 0, findings = 0;
+  const session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context), text = lastText(context), last = context.messages.at(-1);
+    if (!isOrchestrator(context)) { if (gate === "auditor") await spoil(); return await turn(gate === "auditor" ? "Checked.\nVERDICT: FAIL" : PASSING[gate!]); }
+    if (text.includes("[teamwork gate]")) findings++;
+    if (last.role === "user" && text.includes("no plan yet")) { await spoil(); return await turn("project_plan", { milestones: ONE_MILESTONE }); }
+    if (last.toolName === "project_plan" && ++planned === 1) {
+      refused.push(text); seen.plan = (await session.project()).milestones;
+      await mend();
+      return await turn("project_plan", { milestones: ONE_MILESTONE });
+    }
+    if (last.toolName === "project_plan") { await spoil(); return await turn("project_milestone", { summary: "done", evidence: "tests pass" }); }
+    if (last.toolName === "project_milestone" && ++submitted === 1) {
+      refused.push(text); seen.summary = (await session.project()).milestones![0].summary; seen.gates = (await session.state()).workflows.length;
+      await mend();
+      return await turn("project_milestone", { summary: "done", evidence: "tests pass" });
+    }
+    return await turn("nothing to do");
+  });
+  const blocked = /E[A-Z]+: .*progress\.md/;
+  try {
+    await spoil();
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, blocked);
+    assert.deepEqual([(await session.project()).status, (await session.project()).orchestrator], ["approved", undefined]);
+    await mend();
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the project's end", async () => (await session.project()).status === "failed");
+    assert.equal(refused.length, 2);
+    for (const text of refused) assert.match(text, blocked);
+    assert.deepEqual(seen, { plan: undefined, summary: undefined, gates: 0 });
+    const failed = await session.project();
+    assert.match(failed.error!, blocked);
+    assert.deepEqual([failed.milestones![0].gates, findings], [undefined, 0], "the verdict is not acted on");
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, blocked);
+    assert.deepEqual([(await session.project()).status, (await session.project()).orchestrator], ["failed", failed.orchestrator]);
+    await mend();
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    assert.match(session.notes.at(-1)!, /^Resumed teamwork project sum-cli/);
+  } finally { await session.close(); }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
