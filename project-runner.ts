@@ -989,7 +989,7 @@ export function createProjectRunner(deps: RunnerDeps) {
         return !matches(state);
       }, BACKGROUND_CONTEXT);
       if (stale === "retry") return "retry";
-      if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${reason}`, owner);
+      if (!stale) await fail(runtime, name, `The verdict of gate workflow ${workflow.id} could not be acted on: ${reason}${round ? `. It said: ${verdictLine(round)}` : ""}`, owner);
     }
   }
   /** Admits each finished project workflow's report into its orchestrator, once; a report for an orchestrator that is no longer current, or a project that no longer runs, is marked delivered unread. */

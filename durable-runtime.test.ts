@@ -3327,6 +3327,32 @@ test("a start, a plan, a submission, a verdict and a resume store nothing when p
   } finally { await session.close(); }
 });
 
+test("the findings of a failed verdict that could not be acted on are told to the session and to the orchestrator that resumes", async () => {
+  const outside = await outsideFolder();
+  let unlink: (() => Promise<void>) | undefined, told = "";
+  const session = await runnerSession(async (context: any) => {
+    const gate = gateOf(context), text = lastText(context);
+    if (!isOrchestrator(context)) {
+      unlink ??= await linkProgress(session, outside.file);
+      return await turn(gate === "critic" ? "SUMMARY: sum.js drops minus signs\nVERDICT: REVISE" : PASSING[gate!]);
+    }
+    if (text.includes("The user resumed this project")) { told = inputText(context); return await turn("project_fail", { reason: "far enough" }); }
+    if (text.includes("no plan yet")) return await turn("project_plan", { milestones: ONE_MILESTONE });
+    if (context.messages.at(-1).toolName === "project_plan") return await turn("project_milestone", { summary: "done", evidence: "tests pass" });
+    return await turn("nothing to do");
+  });
+  try {
+    await session.commands.teamwork.handler("approve sum-cli", session.ctx);
+    await session.until("the end's report", async () => session.sent.some((item) => /sum-cli failed: /.test(item.message.content)));
+    assert.match(session.sent.at(-1)!.message.content, /could not be acted on: .*progress\.md is a symbolic link.*critic REVISE \(sum\.js drops minus signs\)/);
+    await unlink!();
+    await session.commands.teamwork.handler("resume sum-cli", session.ctx);
+    await session.until("the resumed orchestrator", async () => told !== "");
+    assert.match(told, /sum\.js drops minus signs/);
+    await outside.same();
+  } finally { await session.close(); await outside.remove(); }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");
