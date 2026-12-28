@@ -3370,6 +3370,26 @@ test("teamwork_status and /teamwork status name an orchestrator's parked call un
   } finally { store[key] = saved; await session.close(); }
 });
 
+test("a session start warns of an ended project's deleted folder only when a dangling link is in the way", async () => {
+  const { chmod, mkdir, rm, symlink, writeFile } = await import("node:fs/promises");
+  const { Workflows } = await import("./workflow-doc.ts");
+  for (const [name, warned] of [["working link", false], ["regular file", false], ["unreadable", false], ["dangling link", true]] as const) {
+    const outside = await outsideFolder(), session = await runnerSession(() => { throw new Error("no model request expected"); });
+    const at = agentJoin(session.repo, ".teamwork");
+    try {
+      await session.runtime.harness.commit(async (tx) => { Object.assign((await tx.doc(Workflows)).projects![0], { status: "done", endedAt: 1, notified: true }); }, BACKGROUND_CONTEXT);
+      await rm(at, { recursive: true });
+      if (name === "regular file") await writeFile(at, "x");
+      else if (name === "unreadable") { await mkdir(at); await chmod(at, 0); }
+      else await symlink(name === "working link" ? outside.dir : agentJoin(outside.dir, "missing"), at);
+      const failures = await (session.runtime as any).projects.repairArtifacts(session.runtime);
+      assert.equal(failures.length, warned ? 1 : 0, name + ": " + failures);
+      if (warned) assert.match(failures[0], /\.teamwork is a symbolic link/);
+      await outside.same();
+    } finally { if (name === "unreadable") await chmod(at, 0o700); await session.close(); await outside.remove(); }
+  }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");

@@ -315,6 +315,17 @@ export function refuseLinks(cwd: string, path: string) {
     if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${at} is a symbolic link, and teamwork does not write through links: remove it, or put the real file or folder in its place, and try again`);
   }
 }
+/** Whether the first part of `path` below `cwd` that does not exist is a dangling link. */
+function dangles(cwd: string, path: string) {
+  let at = cwd;
+  for (const part of relative(cwd, path).split(sep)) {
+    at = join(at, part);
+    if (existsSync(at)) continue;
+    // A parent that is a file, or cannot be read, holds no link to name.
+    try { return lstatSync(at).isSymbolicLink(); } catch { return false; }
+  }
+  return false;
+}
 /** The git folder of the repository of `cwd`, the main one's for a linked worktree. Git answers from the real `cwd` and keeps a linked .git as it is, so refuseLinks sees that link. */
 export async function gitFolder(cwd: string, signal?: AbortSignal) {
   return resolve(await realpath(cwd), (await git(["-C", cwd, "rev-parse", "--git-common-dir"], { signal })).stdout.trimEnd());
@@ -730,12 +741,14 @@ export function createProjectRunner(deps: RunnerDeps) {
   };
   /**
    * Whether the project's files stay as they are: nobody reads an archived project's, and an ended one's folder that is gone was
-   * deleted by the user. Throws for a link on the way: a dangling one is no deleted folder.
+   * deleted by the user, unless a dangling link is in the way: that one is named, as any link on the way to files to write.
    */
   const leaveFiles = (project: Readonly<Project>, ended: boolean) => {
     if (project.archived) return true;
+    const folder = dirname(project.requestPath);
+    if (ended && !existsSync(folder) && !dangles(project.cwd, folder)) return true;
     refuseArtifactLinks(project);
-    return ended && !existsSync(dirname(project.requestPath));
+    return false;
   };
   /** Also called before a change is stored, as a trial: an error then refuses the change. */
   const writeArtifacts = (runtime: DurableRuntime, name: string) => inTurn(async () => {
