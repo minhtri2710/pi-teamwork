@@ -3353,6 +3353,23 @@ test("the findings of a failed verdict that could not be acted on are told to th
   } finally { await session.close(); await outside.remove(); }
 });
 
+test("teamwork_status and /teamwork status name an orchestrator's parked call under its project", async () => {
+  const { Workflows } = await import("./workflow-doc.ts");
+  const session = await runnerSession(() => { throw new Error("no model request expected"); });
+  const key = Symbol.for("pi-guards.host"), store = globalThis as Record<symbol, unknown>, saved = store[key];
+  store[key] = { version: 1, extensions: () => [], opened: () => {}, closed: () => {}, pending: () => [{ taskId: 7, conversationId: 41, command: "git push", reason: "asks first" }], subscribe: () => () => {}, decide: async () => "delivered", watch: () => () => {} };
+  try {
+    const status = async () => (await session.tools.teamwork_status.execute("id", {}, undefined, undefined, session.ctx)).content[0].text as string;
+    const edit = (change: object) => session.runtime.harness.commit(async (tx) => { Object.assign((await tx.doc(Workflows)).projects![0], change); }, BACKGROUND_CONTEXT);
+    await edit({ status: "running", orchestrator: { conversationId: 41 } });
+    assert.match(await status(), /sum-cli[\s\S]*teamwork:7 waits: git push \(asks first\)/);
+    await session.commands.teamwork.handler("status", session.ctx);
+    assert.match(session.notes.at(-1)!, /teamwork:7 waits: git push/);
+    await edit({ status: "stopped" });
+    assert.doesNotMatch(await status(), /waits/);
+  } finally { store[key] = saved; await session.close(); }
+});
+
 test("a workflow makes no scratch directory through a linked .teamwork and fails naming the link", async () => {
   const { rm, symlink, mkdir } = await import("node:fs/promises");
   const outside = await outsideFolder(), missing = agentJoin(outside.dir, "missing");

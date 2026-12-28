@@ -276,7 +276,7 @@ You ask in plain words; these are the tools Pi uses for you.
 | --- | --- |
 | `teamwork_workflow` | Starts tasks |
 | `teamwork_send` | Sends a follow-up to a finished worker |
-| `teamwork_status` | Shows the projects and running workflows, and the results waiting on another branch |
+| `teamwork_status` | Shows the projects and running workflows, the commands that wait for approval, and the results waiting on another branch |
 | `teamwork_transcript` | Reads a worker's conversation |
 | `teamwork_define_role` | Defines a role for this session |
 | `teamwork_project` | Proposes a project for you to approve |

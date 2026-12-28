@@ -216,14 +216,19 @@ export async function describeWorkflow(runtime: DurableRuntime, workflow: Readon
 const RECENT_PROJECTS = 10;
 /** The latest ten projects not archived and any older one still running, newest first. */
 const recentProjects = (state: Readonly<WorkflowsState>) => [...state.projects ?? []].reverse().filter((project) => !project.archived).filter((project, index) => project.status === "running" || index < RECENT_PROJECTS);
+const orchestratorLines = (project: Readonly<Project>, parked: Map<number, readonly ParkedCall[]>): DetailLine[] => {
+  const own = orchestratorParked(project, parked);
+  return own.length ? [{ kind: "section", text: "Orchestrator" }, ...own.map(waitLine)] : [];
+};
 /** Unless one workflow was asked for, each recent project by its milestones; then every workflow asked for, or the active ones, else the latest. */
 export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   const state = await runtime.harness.snapshot(Workflows, BACKGROUND_CONTEXT), now = Date.now();
   const recent = id || !state ? [] : recentProjects(state);
   // An ended project other than the newest is one line; those lines come together after the projects shown in full.
   const full = recent.filter((project, index) => shownInFull(project, index === 0)), ended = recent.filter((project) => !full.includes(project));
+  const parked = parkedByConversation();
   const projects = [
-    ...full.map((project) => plainDetail(projectLines(project, state!.workflows, now))),
+    ...full.map((project) => plainDetail(projectLines(project, state!.workflows, now, orchestratorLines(project as Project, parked)))),
     ...(ended.length
       ? [
           plainDetail([
@@ -237,7 +242,6 @@ export async function workflowStatus(runtime: DurableRuntime, id?: string) {
   const active = state.workflows.filter((workflow) => workflow.status === "running" || workflow.status === "cancelling");
   const chosen = id ? state.workflows.filter((workflow) => workflow.id === id) : active.length ? active : state.workflows.slice(-1);
   if (!chosen.length) throw new Error(`Unknown workflow ${id}`);
-  const parked = parkedByConversation();
   return capOutput([...projects, ...(await Promise.all(chosen.map(async (workflow) => plainDetail(await describeWorkflow(runtime, workflow, state, parked)))))].join("\n\n"), "head").text;
 }
 const PANE_WORKFLOWS = 10;
@@ -322,9 +326,9 @@ export function paneSource(runtime: DrivableRuntime) {
       if (id.startsWith(PROJECT_ROW)) {
         const project = state.projects?.find((item) => item.name === id.slice(PROJECT_ROW.length));
         if (!project) return [];
-        const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined, parked = parkedByConversation(), own = orchestratorParked(project as Project, parked);
+        const workflow = currentWorkflow(project, state.workflows) as Workflow | undefined, parked = parkedByConversation();
         return projectLines(project, state.workflows, Date.now(), [
-          ...(own.length ? [{ kind: "section" as const, text: "Orchestrator" }, ...own.map(waitLine)] : []),
+          ...orchestratorLines(project as Project, parked),
           ...(workflow ? [{ kind: "section" as const, text: "Current workflow" }, ...await describeWorkflow(runtime, workflow, state, parked)] : [])
         ]);
       }
