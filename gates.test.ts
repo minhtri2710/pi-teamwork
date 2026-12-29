@@ -79,8 +79,8 @@ test("bashMayWrite and isTestFile tell file-writing commands and test files from
 });
 
 test("uniq that names an output file may write, and one that only reads does not", () => {
-  for (const command of ["uniq in out", "uniq -c in out", "uniq - out", "uniq -- in out"]) assert.equal(bashMayWrite(command), true, command);
-  for (const command of ["uniq in", "sort in | uniq -c"]) assert.equal(bashMayWrite(command), false, command);
+  for (const command of ["uniq in out", "uniq -c in out", "uniq - out", "uniq -- in out", "uniq -f 1 in out", "uniq -f1 in out", "uniq --skip-fields=1 in out", "uniq --skip-chars 1 in out", "uniq in -c"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["uniq in", "sort in | uniq -c", "uniq -f 1 in", "uniq -cs 2 in", "uniq --skip-fields 1 in", "uniq --check-chars=3 in"]) assert.equal(bashMayWrite(command), false, command);
 });
 
 test("a long option that sort or sed takes cut short counts as the option it abbreviates", () => {

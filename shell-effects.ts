@@ -33,8 +33,13 @@ function readsOnly(program: string, args: string[]): boolean {
       && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
     case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/);
     case "sort": return !has(/^-[^-]*o/) && !args.some(abbreviates(["output", "compress-program"]));
-    // A second operand is the file uniq writes; an option's value counts as one, which only errs towards a write.
-    case "uniq": return !has(/^--?$/) && args.filter((arg) => !arg.startsWith("-")).length < 2;
+    // The operand after the input is the file uniq writes. BSD's takes no option behind the input, so `uniq in -c` writes a file `-c`.
+    case "uniq": {
+      const long = abbreviates(["skip-fields", "skip-chars", "check-chars"]);
+      let i = 0;
+      while (args[i]?.startsWith("-")) i += /^-[cdDiuz]*[fsw]$/.test(args[i]) || (long(args[i]) && !args[i].includes("=")) ? 2 : 1;
+      return !has(/^--?$/) && args.length - i < 2;
+    }
     case "curl": return !has(/^--(?:out|expand|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
       // A write-out format can write files with %output{}; one read from a file cannot be checked here.
       && !has(/%output\{|^(?:-[^-]*w|--wr[\w-]*=)@/) && !args.some((arg, i) => /^(?:-[^-]*w|--wr[\w-]*)$/.test(arg) && args[i + 1]?.startsWith("@"));
