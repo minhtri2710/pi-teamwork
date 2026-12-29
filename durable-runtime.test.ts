@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { onModelFallback, registerLevelsProvider, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
@@ -23,8 +22,6 @@ process.once("exit", () => rmAgentDir(AGENT_DIR, { recursive: true, force: true 
 // Workers make scratch directories under their cwd: a default session works in a temporary one, not in this repository.
 const WORK_DIR = mkAgentDir(agentJoin(agentTmp(), "teamwork-cwd-"));
 process.once("exit", () => rmAgentDir(WORK_DIR, { recursive: true, force: true }));
-
-const TestState = defineDoc<{ value: number }>({ kind: "teamwork.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
 function context(sessionId: string) {
   return {
@@ -492,7 +489,7 @@ test("a failed session start shows in the checklist, and a later successful open
   const runtime = await getDurableRuntime(ctx, "pi-teamwork");
   // The start fails after its status watcher rendered, so the message is the last word.
   const snapshot = runtime.harness.snapshot.bind(runtime.harness) as any;
-  (runtime.harness as any).snapshot = async (...args: unknown[]) => {
+  (runtime.harness as any).snapshot = async () => {
     (runtime.harness as any).snapshot = snapshot;
     await new Promise((resolve) => setTimeout(resolve, 50));
     throw new Error("start failed");
@@ -623,7 +620,7 @@ test("parallel writers get worktrees in the repository, read-only roles keep the
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, realpathSync, existsSync: exists } = await import("node:fs");
   const { tmpdir } = await import("node:os");
-  const { join, basename } = await import("node:path");
+  const { join } = await import("node:path");
   const base = realpathSync(mkdtempSync(join(tmpdir(), "teamwork-wt-"))), repo = join(base, "repo");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString();
   execFileSync("git", ["init", "-q", repo]);
@@ -1215,7 +1212,7 @@ test("a reload that turned the extension off closes the workers after the grace;
   } finally { t.mock.timers.reset(); release(); closed(); await on.session_shutdown({ reason: "quit" }, ctx); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("a quit inside the reload's grace closes the runtime and leaves no close armed for the session", async (t) => {
+test("a quit inside the reload's grace closes the runtime and leaves no close armed for the session", async () => {
   const { on, ctx, runtime, release } = await reloadSession();
   const handoffs = (globalThis as any)[Symbol.for("pi-teamwork.handoffs")] as Map<string, unknown>, sid = ctx.sessionManager.getSessionId();
   try {
@@ -3007,7 +3004,7 @@ test("plan.md and progress.md are not written through a link, to a file, to noth
 });
 
 test("a proposal and an approval refuse a linked request.md, plan.md or .teamwork folder and leave the project as it was", async () => {
-  const { mkdir, rm, symlink } = await import("node:fs/promises");
+  const { rm, symlink } = await import("node:fs/promises");
   const outside = await outsideFolder();
   try {
     const folder = await projectSession();
@@ -3775,7 +3772,7 @@ test("with the active preset's hard models out of quota a teamwork task goes on 
     streamSimple: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.streamSimple(model, context, options),
   };
   clearModelCooldowns();
-  for (const [provider, faux] of Object.entries(fauxes)) faux.setResponses(Array.from({ length: 8 }, () => (context: any, options: any, _state: unknown, model: { id: string }) => {
+  for (const [provider, faux] of Object.entries(fauxes)) faux.setResponses(Array.from({ length: 8 }, () => (_context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
     used.push(`${provider}/${model.id}`);
     return provider === "openai" ? quota() : fauxAssistantMessage("done");
   }) as never);
