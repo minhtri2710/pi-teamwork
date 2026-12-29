@@ -78,6 +78,11 @@ test("bashMayWrite and isTestFile tell file-writing commands and test files from
   assert.equal(isTestFile("src/a.ts"), false);
 });
 
+test("uniq that names an output file may write, and one that only reads does not", () => {
+  for (const command of ["uniq in out", "uniq -c in out", "uniq - out", "uniq -- in out"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["uniq in", "sort in | uniq -c"]) assert.equal(bashMayWrite(command), false, command);
+});
+
 test("tests run after an edit without pi-guards: two fixes at most, then the answer stands with TESTS FAILING", async () => {
   const { harness, worker } = await setup([call("edit", { path: "a.ts" }), fauxAssistantMessage("edited"), fauxAssistantMessage("fixed without an edit"), fauxAssistantMessage("fixed again"), fauxAssistantMessage("no edits")]);
   const gated = await worker({ testCommand: "echo boom-output; exit 3" });

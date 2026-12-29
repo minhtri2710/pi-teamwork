@@ -1,4 +1,4 @@
-const READERS = new Set(["true", "false", "echo", "printf", "pwd", "cd", "ls", "cat", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "stat", "diff", "test", "["]);
+const READERS = new Set(["true", "false", "echo", "printf", "pwd", "cd", "ls", "cat", "head", "tail", "wc", "grep", "cut", "tr", "stat", "diff", "test", "["]);
 const GIT_READERS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "describe"]);
 // Not -c or --config-env: a setting such as diff.external names a program that git runs.
 const GIT_VALUES = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
@@ -31,6 +31,8 @@ function readsOnly(program: string, args: string[]): boolean {
       && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
     case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/);
     case "sort": return !has(/^--(?:output|compress-program)(?:=|$)|^-[^-]*o/);
+    // A second operand is the file uniq writes; an option's value counts as one, which only errs towards a write.
+    case "uniq": return !has(/^--?$/) && args.filter((arg) => !arg.startsWith("-")).length < 2;
     case "curl": return !has(/^--(?:out|expand|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
       // A write-out format can write files with %output{}; one read from a file cannot be checked here.
       && !has(/%output\{|^(?:-[^-]*w|--wr[\w-]*=)@/) && !args.some((arg, i) => /^(?:-[^-]*w|--wr[\w-]*)$/.test(arg) && args[i + 1]?.startsWith("@"));
