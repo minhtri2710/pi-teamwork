@@ -175,7 +175,7 @@ export const PATHS: Record<ExecutionPath, PathSpec> = {
  * (no line, an unknown or missing candidate, a repeat) is undefined: rankings fail closed.
  */
 export function parseRanking(text: string | undefined, candidates: readonly string[]): string[] | undefined {
-  const line = [...(text ?? "").matchAll(/^[\s>*_`#-]*RANKING\s*:\s*(.+)$/gim)].at(-1)?.[1];
+  const line = [...(text ?? "").matchAll(/^[ \t>*_`#-]*RANKING\s*:\s*(.+)$/gim)].at(-1)?.[1];
   const ranking = line?.split(">").map((item) => item.replace(/[*_`]/g, "").trim());
   return ranking && ranking.length === candidates.length && new Set(ranking).size === ranking.length && ranking.every((id) => candidates.includes(id)) ? ranking : undefined;
 }
@@ -239,7 +239,7 @@ export function parseVerdict(text: string | undefined, [pass, fail]: readonly [s
 export const SUMMARY_RULE = "Just before your VERDICT line, write one line `SUMMARY: <your blocking findings in one line, or none>`.";
 /** A gate's SUMMARY: the last `SUMMARY:` line's text, control characters made spaces and cut to 300 characters; undefined when there is none or it is empty. */
 export function parseSummary(text: string | undefined): string | undefined {
-  const line = [...(text ?? "").matchAll(/^[\s>*_`#-]*SUMMARY\s*:[*_`]*[ \t]*(.*)$/gim)].at(-1)?.[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/[*_`\s.:;,]+$/, "").trim();
+  const line = [...(text ?? "").matchAll(/^[ \t>*_`#-]*SUMMARY\s*:[*_`]*[ \t]*(.*)$/gim)].at(-1)?.[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/(?<![*_`\s.:;,])[*_`\s.:;,]+$/, "").trim();
   return !line ? undefined : line.length > 300 ? `${line.slice(0, 299)}…` : line;
 }
 

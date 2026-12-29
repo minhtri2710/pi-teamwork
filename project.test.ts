@@ -227,6 +227,14 @@ test("parseSummary: the last SUMMARY line wins, cleaned of markup and control ch
   assert.equal(parseSummary(undefined), undefined);
 });
 
+test("a gate answer padded with blank lines or punctuation is read in linear time", () => {
+  // Quadratic before: this took minutes, so the bound is far from both sides.
+  const started = performance.now();
+  assert.equal(parseSummary("SUMMARY: a" + ".".repeat(50_000) + "b\n" + "\n".repeat(50_000) + "end"), "a" + ".".repeat(298) + "…");
+  assert.deepEqual(parseRanking("RANKING: prover-2 > prover-1\n" + "\n".repeat(50_000) + "end", ["prover-1", "prover-2"]), ["prover-2", "prover-1"]);
+  assert.ok(performance.now() - started < 5_000);
+});
+
 test("progressMarkdown names each failing gate's reason in its gate round, table-safe", () => {
   const project: Project = { name: "sum-cli", cwd: "/r", brief: brief(), mode: "demo", status: "running", requestPath: "/r/.teamwork/session/sum-cli/request.md", createdAt: 0, current: "M1",
     milestones: [{ id: "M1", title: "All", goal: "g", requirements: ["R1", "R2"], status: "running", gates: [{ round: 1, workflow: "g1", pass: false, at: 0, verdicts: [{ role: "critic", verdict: "APPROVE" }, { role: "challenger", verdict: "FAIL", reason: "sum.js 1 -1 prints 2" }, { role: "auditor", verdict: "missing", reason: "no SUMMARY line; read workflow g1" }] }] }] };
