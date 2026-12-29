@@ -261,7 +261,7 @@ export function parseItems(text: string | undefined, ids: readonly string[]): { 
 }
 
 /** One line of a table cell: pipes escaped, line breaks folded. */
-export const cell = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+export const cell = (text: string) => text.trim().replace(/\s*[\r\n]\s*/g, " ").replace(/\|/g, "\\|");
 
 /** request.md: what the user approves and later phases are held to. */
 export function requestMarkdown(brief: ProjectBrief, mode: IntegrityMode): string {

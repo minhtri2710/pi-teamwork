@@ -121,6 +121,11 @@ test("requestMarkdown lists every requirement with its check, the acceptance che
   assert.match(markdown, /^- read-tests: /m);
 });
 
+test("a lone carriage return in a requirement is folded like a line break", () => {
+  const value = brief({ requirements: [{ id: "R1", text: "sums\rtwice", verify: { kind: "tests", detail: "node --test" } }] });
+  assert.match(requestMarkdown(value, "demo"), /^\| R1 \| sums twice \| tests \| node --test \|$/m);
+});
+
 test("projectLines shows a running project by milestone: its latest gate round, the running gates and the current workflow", () => {
   const now = 1_000_000, done = { status: "done", tasks: [] }, gates = (round: number, pass: boolean, verdicts: string[]) => ({ round, workflow: `g${round}`, pass, at: 0, verdicts: verdicts.map((item) => ({ role: item.split(" ")[0], verdict: item.split(" ")[1] })) });
   const project: Project = {
