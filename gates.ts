@@ -130,7 +130,7 @@ function commandOf(args: unknown): string | undefined {
  * What the running run, from its first entry, changed: `edited` when a `write` or `edit` succeeded or a
  * `bash` or `pi-background` call, failed or not, may have written files (a cut script argument counts as writing), `testFiles` the test files it wrote.
  */
-export async function inspectRun(api: HookApi, context: Context): Promise<{ edited: boolean; testFiles: string[] }> {
+async function inspectRun(api: HookApi, context: Context): Promise<{ edited: boolean; testFiles: string[] }> {
   const first = await runOf(api, context);
   // A run records its first entry at its first tool-calling answer; without one it called no tool.
   if (first === undefined) return { edited: false, testFiles: [] };

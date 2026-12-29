@@ -5,7 +5,7 @@
 export type IntegrityMode = "development" | "demo" | "benchmark";
 /** Shortcuts a project can rule out: prebuilt libraries or frameworks, copying core logic from open source, delegating core work to external tools, reading test source to reverse-engineer expected behavior. */
 export const SHORTCUTS = ["libraries", "open-source-core", "external-tools", "read-tests"] as const;
-export type Shortcut = (typeof SHORTCUTS)[number];
+type Shortcut = (typeof SHORTCUTS)[number];
 export const SHORTCUT_TEXT: Record<Shortcut, string> = {
   "libraries": "prebuilt libraries or frameworks",
   "open-source-core": "copying core logic from open source",
@@ -30,22 +30,22 @@ export const MODE_RULES: Record<IntegrityMode, string> = {
  from scratch with the language's standard library only, with no prebuilt libraries or frameworks.`,
 };
 
-export type Purpose = "demo" | "production" | "eval" | "exploration";
+type Purpose = "demo" | "production" | "eval" | "exploration";
 export const PURPOSES: readonly Purpose[] = ["demo", "production", "eval", "exploration"];
-export type VerifyKind = "tests" | "benchmark" | "rubric";
+type VerifyKind = "tests" | "benchmark" | "rubric";
 export const VERIFY_KINDS: readonly VerifyKind[] = ["tests", "benchmark", "rubric"];
-export type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
+type Requirement = { id: string; text: string; verify: { kind: VerifyKind; detail: string } };
 
 /** How a project runs, chosen while scoping from the prompt's signals: the team its orchestrator delegates to and the gates its milestones pass. */
 export const EXECUTION_PATHS = ["general", "iterative", "review", "math", "math-large"] as const;
-export type ExecutionPath = (typeof EXECUTION_PATHS)[number];
+type ExecutionPath = (typeof EXECUTION_PATHS)[number];
 /** What each built-in team role does, as the orchestrator is told. */
 export const ROLE_SUMMARY = {
   explorer: "read-only exploration", worker: "implements its track", critic: "read-only review", challenger: "adversarial tests in its scratch directory", auditor: "re-runs claimed commands",
   reviewer: "read-only critique of the document from the one angle its task names", synthesizer: "merges the reviews into the review file, the only file it writes",
   prover: "writes the proof or derivation step by step", verifier: "checks each step and searches for counterexamples with scripts in its scratch directory", judge: "read-only ranking of candidate proofs",
 } as const;
-export type TeamRole = keyof typeof ROLE_SUMMARY;
+type TeamRole = keyof typeof ROLE_SUMMARY;
 export type GateRole = "critic" | "challenger" | "verifier" | "auditor";
 /**
  * Each path as the docs describe it (label, what it is best for, the prompt signal that selects it), the roles its
@@ -57,7 +57,7 @@ export type GateRole = "critic" | "challenger" | "verifier" | "auditor";
  * tournament path runs its milestones' work as a tournament: parallel `contestant` tasks each write a candidate,
  * workflows of `judge` tasks rank them and the top half survives, at most `rounds` judging workflows per milestone.
  */
-export type PathSpec = {
+type PathSpec = {
   id: ExecutionPath; label: string; bestFor: string; signal: string; roles: readonly TeamRole[]; gates: readonly GateRole[]; checks: Readonly<Partial<Record<GateRole, string>>>;
   artifact?: "review.md" | "proof.md"; plan: "orchestrator" | "single"; delegate: { parallel: boolean; writers?: number; artifactOwners?: Readonly<Partial<Record<TeamRole, "only" | "default">>> };
   tournament?: { contestant: TeamRole; judge: TeamRole; rounds: number };
@@ -192,7 +192,7 @@ export function tournament(candidates: readonly string[], rankings: readonly (re
 
 export type ProjectBrief = { name: string; objective: string; purpose: Purpose; audience: string; path: ExecutionPath; requirements: Requirement[]; acceptance: string[]; ruledOut: Shortcut[] };
 
-export const NAME = /^[a-z0-9-]{1,48}$/;
+const NAME = /^[a-z0-9-]{1,48}$/;
 const MAX_ITEMS = 20;
 const blank = (value: unknown) => typeof value !== "string" || !value.trim();
 
@@ -225,7 +225,7 @@ export function validateBrief(brief: ProjectBrief): string[] {
 }
 
 /** A gate's verdict: the word it ended with (or why it has none) and whether it passes. */
-export type Verdict = { verdict: string; pass: boolean };
+type Verdict = { verdict: string; pass: boolean };
 /**
  * Judges a gate's answer against its accepted pair: the last `VERDICT: X` line wins. It must contain just the status, with optional trailing sentence punctuation.
  */

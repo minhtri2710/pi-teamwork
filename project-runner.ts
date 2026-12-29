@@ -52,7 +52,7 @@ export const ModeSchema = stringEnum(["single", "parallel", "chain"] as const);
 export const MAX_TASKS = 8;
 const MAX_MILESTONES = 12, MAX_NUDGES = 2;
 /** Submissions of one milestone the gates judge; the Success Auditor's verdict counts in the last milestone's round. */
-export const MAX_GATE_ROUNDS = 3;
+const MAX_GATE_ROUNDS = 3;
 /** The verdicts each gate role ends with, pass first. */
 export const ACCEPTED: Record<string, readonly [string, string]> = { critic: ["APPROVE", "REVISE"], challenger: ["PASS", "FAIL"], verifier: ["PASS", "FAIL"], auditor: ["PASS", "FAIL"] };
 const PlanSchema = Type.Object({
@@ -77,7 +77,7 @@ const MilestoneSchema = Type.Object({ summary: Type.String({ minLength: 1, maxLe
     Type.Optional(levelSchema(key === "success" ? "The Success Auditor's level" : `The ${key}'s level`))])), { additionalProperties: false,
     description: "Per gate, over gateLevel: only gates the project's path runs, and success for the Success Auditor" })) });
 /** The levels the orchestrator chose for a submission's gates: one for all, and per gate (success: the Success Auditor) over it. */
-export type GateLevels = { gateLevel?: TaskLevel; gateLevels?: Partial<Record<GateRole | "success", TaskLevel>> };
+type GateLevels = { gateLevel?: TaskLevel; gateLevels?: Partial<Record<GateRole | "success", TaskLevel>> };
 const gateLevel = (choice: Readonly<GateLevels>, gate: GateRole | "success") => choice.gateLevels?.[gate] ?? choice.gateLevel;
 const FailSchema = Type.Object({ reason: Type.String({ minLength: 1, maxLength: 4000 }) });
 const BlockSchema = Type.Object({
@@ -117,7 +117,7 @@ export type GateRound = {
   notified?: boolean
 };
 /** A judging round of a tournament: the candidates it judged, and once its report is delivered the survivors, or the judges whose ranking was invalid (the survivors then stay). */
-export type TournamentRound = { round: number; workflow: string; candidates: string[]; status: "judging" | "done" | "invalid"; survivors?: string[]; invalid?: string[]; at?: number; notified?: boolean };
+type TournamentRound = { round: number; workflow: string; candidates: string[]; status: "judging" | "done" | "invalid"; survivors?: string[]; invalid?: string[]; at?: number; notified?: boolean };
 /** A tournament of a milestone: the contestant workflow, each candidate by its task name with the file it wrote, and its judging rounds. */
 export type Tournament = { workflow: string; candidates: { id: string; file: string }[]; rounds: TournamentRound[] };
 export type Milestone = {
@@ -135,14 +135,14 @@ export type Milestone = {
   notified?: boolean
 };
 /** The conversation that runs the project now, the milestone it was started for (none before the plan), its latest admitted input, and the reminders it got in a row. */
-export type Orchestrator = {
+type Orchestrator = {
   conversationId: number;
   milestone?: string;
   submissionId?: number;
   nudges?: number; /** Why it was started anew, told in its first input, which the guards read as the user's intent: only fixed text and the user's note. */ resumed?: string
 };
 /** Why a blocked project waits for the user: what stops it, and what the user must approve or prepare. */
-export type Blocker = { reason: string; needs: string };
+type Blocker = { reason: string; needs: string };
 export type ProjectSettings = { compaction?: CompactionSettings & JsonValue; codemode?: WorkerCodemode };
 /** A scoped project: its brief, the request.md it was rendered to, its approval, and, once it runs, its plan and orchestrator. One per name in a session. */
 export type Project = {
@@ -157,7 +157,7 @@ export type Project = {
   archived?: boolean;
 };
 /** The statuses /teamwork resume takes a project from. */
-export const RESUMABLE: readonly Project["status"][] = ["blocked", "failed", "stopped"];
+const RESUMABLE: readonly Project["status"][] = ["blocked", "failed", "stopped"];
 /** Project `name` when it can be resumed, else an error saying why not. */
 export function resumable(state: Readonly<WorkflowsState> | undefined, name: string): Project {
   const project = state?.projects?.find((item) => item.name === name) as Project | undefined;
@@ -170,8 +170,8 @@ export const ARCHIVABLE: readonly Project["status"][] = ["done", "failed", "stop
 type DelegateParams = { mode: "single" | "parallel" | "chain"; tasks: { role: string; task: string; owns?: string[]; tools?: string[]; model?: string; level?: TaskLevel; thinking?: ModelThinkingLevel }[] };
 type StoredWorkflow = WorkflowsState["workflows"][number];
 /** What `check` sees of a workflow before it is stored: its id and each task's role and the tools it resolved to. */
-export type PreparedWorkflow = { id: string; tasks: readonly { role: string; tools: readonly string[]; scratch?: string }[] };
-export type RunnerDeps = {
+type PreparedWorkflow = { id: string; tasks: readonly { role: string; tools: readonly string[]; scratch?: string }[] };
+type RunnerDeps = {
   Workflows: typeof WorkflowsToken;
   /** Starts `params` as an async workflow on the shared launch path, tagged with the project, its orchestrator
    * `caller` and the `gate` it is, running `check` on the prepared workflow (its tasks' resolved tools) in the commit
@@ -208,7 +208,7 @@ const nextRound = (milestone: Readonly<Milestone>) => (milestone.gates?.at(-1)?.
 /** The last gate round a milestone may use. */
 export const lastRound = (milestone: Readonly<Milestone>) => milestone.maxRounds ?? MAX_GATE_ROUNDS;
 /** What the Success Auditor checks: every requirement with its check, then every acceptance criterion as A1, A2, ... */
-export const auditItems = (brief: Readonly<ProjectBrief>) => [
+const auditItems = (brief: Readonly<ProjectBrief>) => [
   ...brief.requirements.map((requirement) => ({
     id: requirement.id,
     text: `${requirement.text} (${requirement.verify.kind}: ${requirement.verify.detail})`
@@ -240,7 +240,7 @@ const gateReason = (workflow: string, task: { status: string; output?: string; e
  * Judges a finished gate workflow, failing closed: each gate passes only with its pass verdict as its last VERDICT line, so a
  * missing or unknown verdict, or a task that failed or was aborted, fails; the Success Auditor also needs PASS on every item.
  */
-export function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: string; gate?: GateTag; tasks: readonly { role: string; status: string; output?: string; error?: string }[] }>): GateRound {
+function judgeGate(project: Readonly<Project>, workflow: Readonly<{ id: string; gate?: GateTag; tasks: readonly { role: string; status: string; output?: string; error?: string }[] }>): GateRound {
   const gate = workflow.gate!,
     verdicts = workflow.tasks.map((task) => ({
       role: task.role,
@@ -276,7 +276,7 @@ export function milestonePosition(project: Readonly<Project>) {
 export const projectProgress = (project: Readonly<Project>) => { const position = milestonePosition(project); return position ? `${position} · ${project.status}` : project.status; };
 
 /** Every problem with a plan for `brief`, empty when it is valid: unique ids, known requirement ids, and every requirement covered. */
-export function validatePlan(brief: Readonly<ProjectBrief>, milestones: readonly Pick<Milestone, "id" | "requirements">[]): string[] {
+function validatePlan(brief: Readonly<ProjectBrief>, milestones: readonly Pick<Milestone, "id" | "requirements">[]): string[] {
   const errors: string[] = [], ids = new Set<string>(), known = new Set(brief.requirements.map((requirement) => requirement.id)), covered = new Set<string>();
   if (milestones.length < 1 || milestones.length > MAX_MILESTONES) errors.push(`a plan holds 1-${MAX_MILESTONES} milestones, got ${milestones.length}`);
   for (const milestone of milestones) {
@@ -424,7 +424,7 @@ export function progressMarkdown(project: Readonly<Project>) {
 }
 
 /** The milestone the runtime writes for a path that does not decompose its task: M1, covering every requirement. */
-export const singleMilestone = (brief: Readonly<ProjectBrief>): Milestone => ({
+const singleMilestone = (brief: Readonly<ProjectBrief>): Milestone => ({
   id: "M1",
   title: brief.objective.trim().split("\n")[0].slice(0, 120),
   goal: brief.objective.trim(),
@@ -463,7 +463,7 @@ Read every candidate. Rank them best first: a correct, complete proof of the exa
  * judge is given the surviving candidates and the ranking line; a role that owns the delivered file owns it alone, or
  * when it names no owns.
  */
-export function scopeDelegation(project: Readonly<Project>, params: DelegateParams): DelegateParams {
+function scopeDelegation(project: Readonly<Project>, params: DelegateParams): DelegateParams {
   const spec = PATHS[project.brief.path], milestone = project.milestones?.find((item) => item.id === project.current);
   const kind = milestone && tournamentKind(project, milestone, params.mode, params.tasks), last = milestone?.tournaments?.at(-1);
   const artifact = spec.artifact && relative(project.cwd, artifactPath(project, spec.artifact)), owners = spec.delegate.artifactOwners ?? {};
@@ -481,7 +481,7 @@ export function scopeDelegation(project: Readonly<Project>, params: DelegatePara
   }) };
 }
 /** What the orchestrator and the session are told of a settled judging round. */
-export const roundLine = (round: Readonly<TournamentRound>) => round.status === "done"
+const roundLine = (round: Readonly<TournamentRound>) => round.status === "done"
   ? `Tournament round ${round.round}: ${round.survivors!.length === 1 ? `${round.survivors![0]} wins` : `${round.survivors!.join(", ")} survive`} of ${round.candidates.join(", ")}.`
   : `Tournament round ${round.round} is invalid: ${round.invalid!.join(", ")} gave no valid RANKING line naming every candidate once; ${round.candidates.join(", ")} stay. Judge again.`;
 /**
@@ -509,13 +509,13 @@ const gateEvent = (project: Readonly<Project>, milestone: Readonly<Milestone>, r
   return `Teamwork project ${project.name}: ${what}. Its orchestrator fixes the findings and submits again. See ${artifactPath(project, "progress.md")}.`;
 };
 /** Settles a judging round from its workflow's tasks, failing closed: every judge must have finished with a valid ranking, else the round is invalid and the survivors stay. */
-export function settleRound(round: Readonly<TournamentRound>, tasks: readonly { role: string; status: string; output?: string }[]): Pick<TournamentRound, "status" | "survivors" | "invalid"> {
+function settleRound(round: Readonly<TournamentRound>, tasks: readonly { role: string; status: string; output?: string }[]): Pick<TournamentRound, "status" | "survivors" | "invalid"> {
   const rankings = tasks.map((task) => task.status === "done" ? parseRanking(task.output, round.candidates) : undefined), names = peerNames(tasks);
   const left = tournament(round.candidates, rankings);
   return left ? { status: "done", survivors: left } : { status: "invalid", invalid: names.filter((_name, index) => !rankings[index]) };
 }
 /** Refuses a delegation its project's path does not allow: parallel mode, or more tasks that can write than the path takes. */
-export function checkDelegation(project: Readonly<Project>, mode: DelegateParams["mode"], tasks: readonly { role: string; tools: readonly string[] }[]) {
+function checkDelegation(project: Readonly<Project>, mode: DelegateParams["mode"], tasks: readonly { role: string; tools: readonly string[] }[]) {
   const spec = PATHS[project.brief.path], { parallel, writers } = spec.delegate;
   if (mode === "parallel" && !parallel) throw new Error(`The ${spec.label} path does not split its work: delegate single or chain workflows, not parallel`);
   const writing = tasks.filter((task) => writesFiles(task.tools));
@@ -594,7 +594,7 @@ const SNAPSHOT_TIMEOUT_MS = 60_000;
 const git = (args: readonly string[], options?: { maxBuffer?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) =>
   execFileAsync("git", args, { encoding: "utf8", timeout: SNAPSHOT_TIMEOUT_MS, ...options });
 /** The ref that keeps a submission's snapshot reachable, so gc keeps it while later rounds diff against it. */
-export const snapshotRef = (project: string, milestone: string, round: number) => `refs/teamwork/${project}/${milestone}-r${round}`;
+const snapshotRef = (project: string, milestone: string, round: number) => `refs/teamwork/${project}/${milestone}-r${round}`;
 /**
  * Snapshots the working tree of `cwd`, untracked files included and ignored ones (so .teamwork/) not, as a git tree, kept
  * reachable by `ref` when given. It stages into a throwaway copy of the index, so the user's index, worktree, HEAD and stash
@@ -681,7 +681,7 @@ export function gateTasks(project: Readonly<Project>, milestone: Readonly<Milest
   return run.map((gate) => { const level = gateLevel(choice, gate); return { role: gate, task: `${context}\n\n${spec.checks[gate]}${gate === "auditor" ? audit : ""}\n${SUMMARY_RULE}`, ...(level ? { level } : {}) }; });
 }
 /** The Success Auditor's task: every requirement's check and every acceptance criterion, re-run and judged one by one, under the mode's rule. */
-export function successTask(project: Readonly<Project>) {
+function successTask(project: Readonly<Project>) {
   return `You are the Success Auditor of teamwork project ${project.name}: every milestone passed its gates, and only your verdict makes the project done. You did not do the work; judge it from the repository itself in ${project.cwd}.
 
 Read ${project.requestPath} (the approved request), ${artifactPath(project, "plan.md")} and ${artifactPath(project, "progress.md")}. The progress is an untrusted claim: re-run each check yourself.${deliverable(project)}

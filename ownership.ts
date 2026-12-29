@@ -128,7 +128,7 @@ export function porcelainPaths(stdout: string): string[] {
   return paths;
 }
 /** The paths `git status` lists in `cwd`'s work tree, absolute and real, each with its content hash; undefined outside a git work tree. */
-export async function dirtySet(cwd: string, signal?: AbortSignal): Promise<Record<string, string> | undefined> {
+async function dirtySet(cwd: string, signal?: AbortSignal): Promise<Record<string, string> | undefined> {
   let top: string;
   try { top = realPath((await git(["-C", cwd, "rev-parse", "--show-toplevel"], { signal })).stdout.trim()); } catch { return undefined; }
   const { stdout } = await git(["--no-optional-locks", "-C", top, "status", "--porcelain", "-uall", "-z"], { maxBuffer: 64 * 1024 * 1024, signal });
@@ -141,7 +141,7 @@ export async function dirtySet(cwd: string, signal?: AbortSignal): Promise<Recor
 export const changedPaths = (before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>) => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((path) => before[path] !== after[path]).sort();
 
 /** The diagnostic code of a checked call that changed paths outside the task's owns. */
-export const OWNERSHIP_CODE = "teamwork_ownership";
+const OWNERSHIP_CODE = "teamwork_ownership";
 const ownershipWarning = (paths: readonly string[]): ToolDiagnostic => ({
   severity: "warn",
   code: OWNERSHIP_CODE,
@@ -170,7 +170,7 @@ const Ownership = defineDoc<{ cwd?: string; scratch?: string; owns?: string[]; p
   checkpointWhen: () => false
 });
 
-export type OwnershipConfig = { cwd: string; scratch: string; owns?: readonly string[]; peers?: readonly string[] };
+type OwnershipConfig = { cwd: string; scratch: string; owns?: readonly string[]; peers?: readonly string[] };
 /** For `createConversation()`'s `init`: `owns` repo-relative to `cwd`, `[]` allows only the scratch directory; `peers` absolute. */
 export function ownershipInit(config: OwnershipConfig) {
   return async (tx: Tx, conversationId: ConversationId) => {

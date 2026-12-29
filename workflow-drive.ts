@@ -310,7 +310,7 @@ export async function cancelWorkflows(runtime: DurableRuntime, ids?: Set<string>
 /** Sessions that ended (not a reload): a runtime open that was connecting the worker MCP servers meanwhile must not bring theirs back. */
 export const ended = processState("pi-teamwork.ended", () => new Set<string>());
 const execFileAsync = promisify(execFile);
-export const GIT_TIMEOUT_MS = 30_000;
+const GIT_TIMEOUT_MS = 30_000;
 /** Runs a short subprocess with a default timeout and optional abort signal. */
 export const run = (file: string, args: readonly string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number }) =>
   execFileAsync(file, args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, ...options });

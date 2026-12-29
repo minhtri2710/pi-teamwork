@@ -31,7 +31,7 @@ import { createOwnershipExtension } from "./ownership.ts";
 import { EXECUTION_PATHS, integrityMode, PATHS, PURPOSES, requestMarkdown, SHORTCUT_TEXT, SHORTCUTS, validateBrief, VERIFY_KINDS, type ProjectBrief } from "./project.ts";
 import { artifactPath, createProjectRunner, EARLIER_PREFIX, milestoneEvents, LevelSchema, ModelSchema, projectKey, projectProgress, refuseLinks, REPORT_PREFIX, resumable, ThinkingSchema, writeProjectFile, type Project, type ProjectSettings } from "./project-runner.ts";
 import { paneSource, sessionStates, showWaiting, stateForSession, statusView, stopStatusOf, syncWidget, undelivered, unreported, waitingResults, workflowStatus } from "./workflow-view.ts";
-import { DEFAULT_ROLES, type DrivableRuntime, type Task, WorkSchema, type Workflow, type WorkflowEnv, Workflows, type WorkflowsState } from "./workflow-doc.ts";
+import { DEFAULT_ROLES, type DrivableRuntime, type Task, WorkSchema, type Workflow, type WorkflowEnv, Workflows } from "./workflow-doc.ts";
 import { delegate, launch, launchBaseline, prepareWorkflow, reportOf, uncommittedWork, withDirty } from "./workflow-launch.ts";
 import { abortWorkflowJobs, cancelWorkflows, delivery, drive, ended, excludeTeamwork, requestDrive, settleJob } from "./workflow-drive.ts";
 

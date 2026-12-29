@@ -1,8 +1,8 @@
 import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
 
 /** `startedAt` and `endedAt` are epoch milliseconds; a task that never started has neither, and an unfinished one has no `endedAt`. */
-export type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string };
-export type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; startedAt?: number; error?: string };
+type WorkflowTask = { status: "pending" | "running" | "done" | "failed" | "aborted"; startedAt?: number; endedAt?: number; output?: string; error?: string };
+type WorkflowState = { mode: "single" | "parallel" | "chain"; status: "running" | "done" | "failed" | "cancelling" | "cancelled"; tasks: WorkflowTask[]; startedAt?: number; error?: string };
 
 /**
  * Whether a workflow may be dropped from the stored list when it grows past its cap: only one that is over and, when it
@@ -105,7 +105,7 @@ export const rolesSummary = (tasks: readonly { role: string }[]) =>
     .join(", ");
 /** The parts of the checklist that take their own colour; `paint` wraps one whole segment of a line. */
 export type ChecklistKind = "header" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "more";
-export type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; project?: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] };
+type ChecklistWorkflow = Omit<WorkflowState, "tasks"> & { id: string; project?: string; tasks: readonly (WorkflowTask & { role: string; task: string })[] };
 
 /**
  * The live checklist of running workflows, at most `max` lines across them; a cut list says how many lines it left out.

@@ -6,7 +6,7 @@ import { formatElapsed } from "@minhtri2710/pi-durable-shared/status";
 import { MARK } from "./workflow-state.ts";
 
 /** A workflow as the project views read it. */
-export type ProjectWorkflow = { id: string; project?: string; gate?: GateTag; status: string; tasks: readonly { status: string }[] };
+type ProjectWorkflow = { id: string; project?: string; gate?: GateTag; status: string; tasks: readonly { status: string }[] };
 
 /** What a project workflow does, in a few words: `delegate`, `gates M2 r1` or `success audit`. */
 export const workflowKind = (workflow: Readonly<Pick<ProjectWorkflow, "gate">>) => !workflow.gate ? "delegate" : workflow.gate.success ? "success audit" : `gates ${workflow.gate.milestone} r${workflow.gate.round}`;

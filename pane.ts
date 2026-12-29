@@ -3,7 +3,7 @@ import { replaceControlCharacters, visibleWidth, wrapTextWithAnsi } from "@earen
 import { openApprovalPane, type PaneRow } from "@minhtri2710/pi-durable-shared/approval-pane";
 
 /** The parts of a workflow's detail that take their own colour: the pane paints a line by its kind, the model reads it plain. */
-export type DetailKind = "header" | "error" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "warning" | "section";
+type DetailKind = "header" | "error" | "running" | "done" | "failed" | "aborted" | "pending" | "approval" | "detail" | "warning" | "section";
 /** One line of a workflow's detail; `dim` is a trailing part (a job id) the pane shows dim. */
 export type DetailLine = { kind: DetailKind; text: string; dim?: string };
 /** The detail as the model reads it: the lines, one per row, without colour. */
@@ -20,7 +20,7 @@ export type PaneWorkflow = Omit<PaneRow, "label"> & {
   /** Set on a workflow listed under its project's row: the project's name. */
   project?: string
 };
-export type PaneSource = {
+type PaneSource = {
   load(): Promise<PaneWorkflow[]>;
   /** Calls `listener` when workflows or their parked calls change; returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
@@ -62,7 +62,7 @@ function wrapLine(line: DetailLine, width: number, paint: (color: string, text: 
  * The title counts each thing once: a running project's own workflows are not counted beside it, nor a parked call shown
  * on two rows. It names no row totals, which the list shows, so it fits the pane's narrowest width uncut.
  */
-export function paneTitle(rows: readonly PaneWorkflow[]) {
+function paneTitle(rows: readonly PaneWorkflow[]) {
   const running = new Set(rows.filter((row) => row.active && row.id.startsWith(PROJECT_ROW)).map((row) => row.id.slice(PROJECT_ROW.length)));
   const active = rows.filter((row) => row.active && !(row.project && running.has(row.project))).length;
   const waiting = new Set(rows.flatMap((row) => row.parked.map((call) => call.taskId))).size;
