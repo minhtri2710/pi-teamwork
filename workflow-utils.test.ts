@@ -229,6 +229,10 @@ test("capOutput caps long outputs by lines or bytes and preserves single oversiz
   assert.match(single.text, /\[Output truncated:/);
 });
 
+test("capOutput cuts an oversized line between characters, not inside one", () => {
+  assert.equal(capOutput("中".repeat(10), "head", { maxBytes: 4 }).text.split("\n")[0], "中");
+});
+
 test("reportOf caps oversized workflow task output to Pi's output budget", () => {
   const report = reportOf({
     id: "w1", mode: "single", cwd: "/", status: "done",
