@@ -22,6 +22,9 @@ process.once("exit", () => rmAgentDir(AGENT_DIR, { recursive: true, force: true 
 // Workers make scratch directories under their cwd: a default session works in a temporary one, not in this repository.
 const WORK_DIR = mkAgentDir(agentJoin(agentTmp(), "teamwork-cwd-"));
 process.once("exit", () => rmAgentDir(WORK_DIR, { recursive: true, force: true }));
+// The repositories of ownedRepo(): a test need not remove its own.
+const REPOS_DIR = mkAgentDir(agentJoin(agentTmp(), "teamwork-owns-"));
+process.once("exit", () => rmAgentDir(REPOS_DIR, { recursive: true, force: true }));
 
 function context(sessionId: string) {
   return {
@@ -1564,7 +1567,7 @@ test("/teamwork <goal> asks for the scoping interview and a proposal, not delega
 async function ownedRepo() {
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, realpathSync, writeFileSync } = await import("node:fs");
-  const repo = realpathSync(mkdtempSync(agentJoin(agentTmp(), "teamwork-owns-")));
+  const repo = realpathSync(mkdtempSync(agentJoin(REPOS_DIR, "repo-")));
   execFileSync("git", ["init", "-q", repo]);
   writeFileSync(agentJoin(repo, "a.txt"), "a\n");
   writeFileSync(agentJoin(repo, "b.txt"), "b\n");
