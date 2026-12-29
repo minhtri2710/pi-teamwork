@@ -51,6 +51,6 @@ jobs:
           tar -xzf "$dir/fd.tar.gz" -C "$dir" --strip-components=1
           echo "$dir" >> "$GITHUB_PATH"
 
-      - run: npm install --legacy-peer-deps
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
