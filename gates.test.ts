@@ -83,6 +83,11 @@ test("uniq that names an output file may write, and one that only reads does not
   for (const command of ["uniq in", "sort in | uniq -c"]) assert.equal(bashMayWrite(command), false, command);
 });
 
+test("a long option that sort or sed takes cut short counts as the option it abbreviates", () => {
+  for (const command of ["sort --outp=out in", "sort --o out in", "sort --compress-prog=./x in", "sed -n --expr='w out' 1p", "sed --in-pl -n 1p f", "sed -n --fil=script f"]) assert.equal(bashMayWrite(command), true, command);
+  for (const command of ["sort --reverse in", "sort --check in", "sed --quiet 1p f"]) assert.equal(bashMayWrite(command), false, command);
+});
+
 test("tests run after an edit without pi-guards: two fixes at most, then the answer stands with TESTS FAILING", async () => {
   const { harness, worker } = await setup([call("edit", { path: "a.ts" }), fauxAssistantMessage("edited"), fauxAssistantMessage("fixed without an edit"), fauxAssistantMessage("fixed again"), fauxAssistantMessage("no edits")]);
   const gated = await worker({ testCommand: "echo boom-output; exit 3" });

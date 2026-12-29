@@ -3,6 +3,8 @@ const GIT_READERS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-f
 // Not -c or --config-env: a setting such as diff.external names a program that git runs.
 const GIT_VALUES = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 const FIX = /^(?:--(?:fix|write|output-file|cache|cache-location)(?:=|$)|-w$)/;
+// getopt_long takes a long option cut short: `--outp=f` is `--output=f`.
+const abbreviates = (names: readonly string[]) => (arg: string) => /^--[^=]/.test(arg) && names.some((name) => name.startsWith(arg.slice(2).split("=")[0]));
 
 function readsOnly(program: string, args: string[]): boolean {
   const runner = program === "npx" || program === "bunx" ? 1
@@ -27,10 +29,10 @@ function readsOnly(program: string, args: string[]): boolean {
       return GIT_READERS.has(args[i]) && !has(/^--(?:output|ext-diff)(?:=|$)/);
     }
     case "rg": return !has(/^--(?:pre|hostname-bin)(?:=|$)/);
-    case "sed": return !has(/^--(?:in-place|expression|file)(?:=|$)|^-[^-]*[ief]/)
+    case "sed": return !has(/^-[^-]*[ief]/) && !args.some(abbreviates(["in-place", "expression", "file"]))
       && /^\s*(?:[\d$]+(?:,[\d$]+)?)?[pqd]\s*$/.test(args.find((arg) => !arg.startsWith("-")) ?? "");
     case "find": return !has(/^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/);
-    case "sort": return !has(/^--(?:output|compress-program)(?:=|$)|^-[^-]*o/);
+    case "sort": return !has(/^-[^-]*o/) && !args.some(abbreviates(["output", "compress-program"]));
     // A second operand is the file uniq writes; an option's value counts as one, which only errs towards a write.
     case "uniq": return !has(/^--?$/) && args.filter((arg) => !arg.startsWith("-")).length < 2;
     case "curl": return !has(/^--(?:out|expand|remote|dump|cookie|trace|stderr|etag|hsts|alt-svc|libcurl|config|next)|^-[^-]*[oOJDcK]/)
