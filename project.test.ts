@@ -233,10 +233,10 @@ test("parseSummary: the last SUMMARY line wins, cleaned of markup and control ch
 });
 
 test("a gate answer padded with blank lines or punctuation is read in linear time", () => {
-  // Quadratic before: this took minutes, so the bound is far from both sides.
+  // Quadratic before: 4.6 s at 50,000 characters, so over a minute at these 200,000, which now take milliseconds.
   const started = performance.now();
-  assert.equal(parseSummary("SUMMARY: a" + ".".repeat(50_000) + "b\n" + "\n".repeat(50_000) + "end"), "a" + ".".repeat(298) + "…");
-  assert.deepEqual(parseRanking("RANKING: prover-2 > prover-1\n" + "\n".repeat(50_000) + "end", ["prover-1", "prover-2"]), ["prover-2", "prover-1"]);
+  assert.equal(parseSummary("SUMMARY: a" + ".".repeat(200_000) + "b\n" + "\n".repeat(200_000) + "end"), "a" + ".".repeat(298) + "…");
+  assert.deepEqual(parseRanking("RANKING: prover-2 > prover-1\n" + "\n".repeat(200_000) + "end", ["prover-1", "prover-2"]), ["prover-2", "prover-1"]);
   assert.ok(performance.now() - started < 5_000);
 });
 
