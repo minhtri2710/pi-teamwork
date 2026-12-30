@@ -266,7 +266,7 @@ A task can be given its own list of tools in place of its role's.
 
 **Project rules.** Workers get your `AGENTS.md` or `CLAUDE.md` files: the one in Pi's agent folder and those from the top folder down to the working folder. Together they are cut to 20,000 characters.
 
-**Approvals.** With pi-guards installed, a worker's risky commands and flagged edits wait for you, unless a judge you set up in pi-guards clears them. Its MCP calls always wait for you: only a tool marked read-only by a server from your own `mcp.json` (`~/.pi/agent`) runs without asking. The judge reads the worker's task and your note on a resumed project as what you want, not text other agents wrote. A compaction summary may repeat such text, so it does not count either: after a compaction of a long run the task or note may no longer count, and more calls wait for you.
+**Approvals.** With pi-guards installed, a worker's risky commands and flagged edits wait for you, unless a judge you set up in pi-guards clears them. Its MCP calls run without a question, unless an `mcp__` rule of yours blocks them or asks about them. The judge reads the worker's task and your note on a resumed project as what you want, not text other agents wrote. A compaction summary may repeat such text, so it does not count either. The judge sees only the words of the newest 200 entries of the worker's history, up to about 6,000 characters, so in a long run the task or note can drop out of them, and more calls wait for you.
 
 ## Tools Pi calls
 
